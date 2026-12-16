@@ -48,6 +48,7 @@ class MainActivity : Activity() {
 
     private lateinit var repository: BibleRepository
     private lateinit var downloads: AudioDownloadStore
+    private lateinit var playback: PlaybackSession
     private val loops by lazy { PlaybackLoopStore(applicationContext) }
     private val readerData by lazy { ReaderDataStore(applicationContext) }
     private val allBookNames by lazy { repository.allBookNames() }
@@ -70,8 +71,7 @@ class MainActivity : Activity() {
     private var playerTimerView: TextView? = null
     private var playerTimerButton: View? = null
     private var timerDialogRefresh: Runnable? = null
-    private var timerDialogDeadline = 0L
-    private var timerDialogEndOfChapter = false
+    private var resumed = false
     private var playerPlayButton: ImageButton? = null
     private var playerProgressView: SeekBar? = null
     private var playerBarView: View? = null
@@ -106,12 +106,14 @@ class MainActivity : Activity() {
         appUpdates = AppUpdateController(this)
         repository = BibleRepository(applicationContext)
         downloads = AudioDownloadStore(applicationContext)
+        playback = PlaybackSession.shared(applicationContext)
+        val initialSnapshot = playback.snapshot
         textVersions = repository.textVersions()
         selectedTextVersion = preferences.getString(KEY_TEXT_VERSION, "VIE1925")
             ?.takeIf { code -> textVersions.any { it.code == code } } ?: "VIE1925"
-        if ((PlaybackStateStore.isPlaying || PlaybackStateStore.playWhenReady) &&
-            !audioMatchesText(selectedTextVersion, PlaybackStateStore.audioVersion)) {
-            selectedTextVersion = textVersionForAudio(PlaybackStateStore.audioVersion)
+        if ((initialSnapshot.isPlaying || initialSnapshot.playWhenReady) &&
+            !audioMatchesText(selectedTextVersion, initialSnapshot.audioVersion)) {
+            selectedTextVersion = textVersionForAudio(initialSnapshot.audioVersion)
         }
         secondaryTextVersion = preferences.getString(KEY_SECONDARY_TEXT_VERSION, null)
             ?.takeIf { code -> code != selectedTextVersion && textVersions.any { it.code == code } }
@@ -119,23 +121,25 @@ class MainActivity : Activity() {
         applyKeepScreenOn()
         books = repository.books(selectedTextVersion)
         if (!preferences.contains("uiLanguage")) UiLanguage.set(this, selectedTextVersion == "NIV")
-        if (!PlaybackStateStore.isPlaying && !PlaybackStateStore.playWhenReady) SleepTimer.restore(this)
-        val initialAudio = if ((PlaybackStateStore.isPlaying || PlaybackStateStore.playWhenReady) &&
-            audioMatchesText(selectedTextVersion, PlaybackStateStore.audioVersion)) PlaybackStateStore.audioVersion
+        val initialAudio = if ((initialSnapshot.isPlaying || initialSnapshot.playWhenReady) &&
+            audioMatchesText(selectedTextVersion, initialSnapshot.audioVersion)) initialSnapshot.audioVersion
             else preferredAudioVersion()
         chapters = repository.chapters(initialAudio)
         fontSize = preferences.getFloat(KEY_FONT_SIZE, 20f)
         playerPanelVisible = preferences.getBoolean(KEY_PLAYER_PANEL_VISIBLE, true)
-        val initialOrder = PlaybackStateStore.currentOrder.takeIf { it > 0 } ?: preferences.getInt(
-            KEY_LAST_ORDER,
-            preferences.getInt(KEY_READER_ORDER, 1)
-        )
+        val initialOrder = initialSnapshot.currentOrder.takeIf { it > 0 } ?: preferences.getInt(KEY_READER_ORDER, 1)
         currentChapter = chapters.firstOrNull { it.globalOrder == initialOrder } ?: chapters.first()
         readerData.recordVisit(currentChapter.globalOrder, currentChapter.bookCode, currentChapter.chapter)
-        PlaybackStateStore.currentOrder = currentChapter.globalOrder
-        PlaybackStateStore.audioVersion = currentChapter.audioVersion
-        preferences.edit().putString(KEY_AUDIO_VERSION, currentChapter.audioVersion).apply()
-        PlaybackStateStore.speed = preferences.getFloat(KEY_SPEED, 1.0f)
+        if (!initialSnapshot.isPlaying && !initialSnapshot.playWhenReady &&
+            (initialSnapshot.audioVersion != currentChapter.audioVersion ||
+                initialSnapshot.currentOrder != currentChapter.globalOrder)) {
+            playback.selectChapter(
+                order = currentChapter.globalOrder,
+                audioVersion = currentChapter.audioVersion,
+                autoPlay = false,
+                startFromBeginning = false
+            )
+        }
         requestNotificationPermission()
         downloads.resumeIfNeeded()
         renderReader()
@@ -143,12 +147,11 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        resumed = true
         appUpdates.onResume()
-        if (PlaybackStateStore.sleepDeadlineElapsed > 0 && SleepTimer.remainingMs() == 0L) {
-            sendPlayerAction(AudioPlayerService.ACTION_CHECK_SLEEP)
-        }
-        handler.removeCallbacks(ticker)
-        handler.post(ticker)
+        playback.checkSleepExpiry()
+        playback.addListener(playbackListener)
+        applyPlaybackSnapshot(playback.snapshot)
         timerDialogRefresh?.let {
             handler.removeCallbacks(it)
             handler.post(it)
@@ -156,12 +159,16 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
-        handler.removeCallbacks(ticker)
+        resumed = false
+        playback.removeListener(playbackListener)
+        handler.removeCallbacks(playbackDisplayTick)
+        handler.removeCallbacks(sleepDisplayTick)
         timerDialogRefresh?.let { handler.removeCallbacks(it) }
         super.onPause()
     }
 
     override fun onDestroy() {
+        if (::playback.isInitialized) playback.removeListener(playbackListener)
         settingsPopup?.dismiss()
         if (::appUpdates.isInitialized) appUpdates.close()
         handler.removeCallbacksAndMessages(null)
@@ -454,9 +461,10 @@ class MainActivity : Activity() {
         playerPositionView = timelineLabel(Gravity.START)
         playerDurationView = timelineLabel(Gravity.END)
         timeline.addView(playerPositionView, LinearLayout.LayoutParams(dp(46), dp(34)))
+        val snapshot = playback.snapshot
         playerProgressView = SeekBar(this).apply {
-            max = max(PlaybackStateStore.durationMs, 1)
-            progress = PlaybackStateStore.displayPositionMs().coerceIn(0, max)
+            max = max(snapshot.durationMs, 1)
+            progress = snapshot.displayPositionMs().coerceIn(0, max)
             progressTintList = android.content.res.ColorStateList.valueOf(colorAccent)
             thumbTintList = android.content.res.ColorStateList.valueOf(colorAccent)
             progressBackgroundTintList = android.content.res.ColorStateList.valueOf(colorBorder)
@@ -474,9 +482,7 @@ class MainActivity : Activity() {
 
                 override fun onStopTrackingTouch(seekBar: SeekBar?) {
                     val position = seekBar?.progress ?: 0
-                    sendPlayerAction(AudioPlayerService.ACTION_SEEK) {
-                        putExtra(AudioPlayerService.EXTRA_POSITION, position)
-                    }
+                    playback.seekTo(position)
                     isSeeking = false
                 }
             })
@@ -492,7 +498,7 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(8), 0, dp(8), dp(8))
         }
-        playerSpeedView = transportOptionButton(formatSpeed(PlaybackStateStore.speed), uiText("Tốc độ", "Playback speed")) {
+        playerSpeedView = transportOptionButton(formatSpeed(snapshot.speed), uiText("Tốc độ", "Playback speed")) {
             showSpeedDialog()
         }
         transport.addView(playerSpeedView, LinearLayout.LayoutParams(dp(58), dp(54)))
@@ -500,7 +506,7 @@ class MainActivity : Activity() {
             navigateChapter(-1)
         }, LinearLayout.LayoutParams(0, dp(54), 1f))
         playerPlayButton = mediaButton(
-            if (PlaybackStateStore.isPlaying) {
+            if (snapshot.isPlaying || snapshot.playWhenReady) {
                 android.R.drawable.ic_media_pause
             } else {
                 android.R.drawable.ic_media_play
@@ -551,62 +557,27 @@ class MainActivity : Activity() {
     }
 
     private fun togglePlayback() {
-        if (PlaybackStateStore.playWhenReady || PlaybackStateStore.isPlaying) {
-            PlaybackStateStore.playWhenReady = false
-            PlaybackStateStore.isPlaying = false
-            sendPlayerAction(AudioPlayerService.ACTION_PAUSE)
-        } else {
-            PlaybackStateStore.playWhenReady = true
-            if (PlaybackStateStore.currentOrder == currentChapter.globalOrder &&
-                PlaybackStateStore.audioVersion == currentChapter.audioVersion &&
-                PlaybackStateStore.durationMs > 0) {
-                sendPlayerAction(AudioPlayerService.ACTION_RESUME)
-            } else {
-                playChapter(currentChapter)
-            }
-        }
-        handler.postDelayed({ updatePlayerBar() }, 250)
-    }
-
-    private fun playChapter(chapter: BibleChapter) {
-        sendPlayerAction(AudioPlayerService.ACTION_PLAY_ORDER) {
-            putExtra(AudioPlayerService.EXTRA_ORDER, chapter.globalOrder)
-            putExtra(AudioPlayerService.EXTRA_AUDIO_VERSION, chapter.audioVersion)
-            putExtra(AudioPlayerService.EXTRA_AUTO_PLAY, true)
-            putExtra(AudioPlayerService.EXTRA_START_FROM_BEGINNING, true)
-        }
-        handler.postDelayed({ updatePlayerBar() }, 250)
+        playback.togglePlayPause()
     }
 
     private fun navigateChapter(offset: Int) {
-        val loopOrder = loops.load(currentChapter.audioVersion).relativeOrder(currentChapter.globalOrder, offset)
-        val order = loopOrder ?: currentChapter.globalOrder + offset
-        val chapter = chapters.getOrNull(order - 1) ?: return
-        selectChapter(chapter, restart = loopOrder == currentChapter.globalOrder)
+        playback.playRelative(offset)
+        applyPlaybackSnapshot(playback.snapshot)
     }
 
     private fun selectChapter(chapter: BibleChapter, restart: Boolean = false) {
-        loops.onManualSelection(currentChapter.audioVersion, chapter.audioVersion, chapter.globalOrder)
-        if (!restart && chapter.globalOrder == currentChapter.globalOrder && chapter.audioVersion == currentChapter.audioVersion) return
-        val continuePlaying = PlaybackStateStore.playWhenReady || PlaybackStateStore.isPlaying
-        currentChapter = chapter
-        readerData.recordVisit(chapter.globalOrder, chapter.bookCode, chapter.chapter)
-        PlaybackStateStore.audioVersion = chapter.audioVersion
-        PlaybackStateStore.playWhenReady = continuePlaying
-        PlaybackStateStore.currentOrder = chapter.globalOrder
-        PlaybackStateStore.positionMs = 0
-        PlaybackStateStore.positionUpdatedElapsed = 0
-        PlaybackStateStore.durationMs = 0
-        PlaybackStateStore.isPlaying = false
-        preferences.edit().putInt(KEY_LAST_ORDER, chapter.globalOrder)
-            .putString(KEY_AUDIO_VERSION, chapter.audioVersion).apply()
-        renderReader()
-        sendPlayerAction(if (continuePlaying) AudioPlayerService.ACTION_PLAY_ORDER else AudioPlayerService.ACTION_SELECT_ORDER) {
-            putExtra(AudioPlayerService.EXTRA_ORDER, chapter.globalOrder)
-            putExtra(AudioPlayerService.EXTRA_AUDIO_VERSION, chapter.audioVersion)
-            putExtra(AudioPlayerService.EXTRA_AUTO_PLAY, continuePlaying)
-            putExtra(AudioPlayerService.EXTRA_START_FROM_BEGINNING, true)
+        if (!restart && chapter.globalOrder == currentChapter.globalOrder &&
+            chapter.audioVersion == currentChapter.audioVersion) {
+            return
         }
+        val continuePlaying = playback.snapshot.playWhenReady || playback.snapshot.isPlaying
+        playback.selectChapter(
+            order = chapter.globalOrder,
+            audioVersion = chapter.audioVersion,
+            autoPlay = continuePlaying,
+            startFromBeginning = true
+        )
+        applyPlaybackSnapshot(playback.snapshot)
     }
 
     private fun jumpToVerse(bookCode: String, chapterNumber: Int, verseNumber: String?) {
@@ -1000,15 +971,9 @@ class MainActivity : Activity() {
         val labels = speeds.map(::formatSpeed).toTypedArray()
         AlertDialog.Builder(this)
             .setTitle(uiText("Tốc độ phát", "Playback speed"))
-            .setSingleChoiceItems(labels, speeds.indexOf(PlaybackStateStore.speed)) { dialog, index ->
-                val speed = speeds[index]
-                PlaybackStateStore.speed = speed
-                preferences.edit().putFloat(KEY_SPEED, speed).apply()
-                sendPlayerAction(AudioPlayerService.ACTION_SPEED) {
-                    putExtra(AudioPlayerService.EXTRA_SPEED, speed)
-                }
+            .setSingleChoiceItems(labels, speeds.indexOf(playback.snapshot.speed)) { dialog, index ->
+                playback.setSpeed(speeds[index])
                 dialog.dismiss()
-                updatePlayerBar()
             }
             .show()
     }
@@ -1042,11 +1007,7 @@ class MainActivity : Activity() {
                 textSize = 14f
                 minWidth = 0
                 minimumWidth = 0
-                setOnClickListener {
-                    sendPlayerAction(AudioPlayerService.ACTION_SLEEP) {
-                        putExtra(AudioPlayerService.EXTRA_MINUTES, minutes)
-                    }
-                }
+                setOnClickListener { playback.setSleepMinutes(minutes) }
                 grid.addView(this, GridLayout.LayoutParams().apply {
                     width = 0
                     height = dp(52)
@@ -1062,11 +1023,7 @@ class MainActivity : Activity() {
             textSize = 14f
             minWidth = 0
             minimumWidth = 0
-            setOnClickListener {
-                sendPlayerAction(AudioPlayerService.ACTION_SLEEP) {
-                    putExtra(AudioPlayerService.EXTRA_MINUTES, SleepTimer.END_OF_CHAPTER)
-                }
-            }
+            setOnClickListener { playback.setSleepMinutes(PlaybackSession.SLEEP_END_OF_CHAPTER) }
             grid.addView(this, GridLayout.LayoutParams().apply {
                 width = 0
                 height = dp(52)
@@ -1079,25 +1036,24 @@ class MainActivity : Activity() {
             .setTitle(uiText("Hẹn giờ tắt", "Sleep timer"))
             .setView(content)
             .setNegativeButton(uiText("Tắt hẹn giờ", "Turn off")) { _, _ ->
-                sendPlayerAction(AudioPlayerService.ACTION_SLEEP) { putExtra(AudioPlayerService.EXTRA_MINUTES, 0) }
+                playback.setSleepMinutes(0)
             }
             .setPositiveButton(uiText("Đóng", "Close"), null)
             .create()
         val refresh = object : Runnable {
             override fun run() {
-                timerDialogDeadline = PlaybackStateStore.sleepDeadlineElapsed
-                timerDialogEndOfChapter = PlaybackStateStore.sleepEndOfChapter
-                val active = SleepTimer.isActive()
-                val endOfChapter = SleepTimer.isEndOfChapter()
+                val sleep = playback.snapshot.sleep
+                val active = sleep.isActive()
+                val endOfChapter = sleep.endOfChapter
                 status.text = when {
                     endOfChapter -> uiText("Sẽ dừng khi", "Will stop at")
                     active -> uiText("Còn lại", "Time remaining")
                     else -> uiText("Chọn thời gian", "Choose a duration")
                 }
-                countdown.text = if (active) SleepTimer.countdown(this@MainActivity) else uiText("Hẹn giờ đã tắt", "Timer off")
+                countdown.text = if (active) sleep.countdown(this@MainActivity) else uiText("Hẹn giờ đã tắt", "Timer off")
                 countdown.textSize = if (active && !endOfChapter) 28f else 20f
                 buttons.forEach { (minutes, button) ->
-                    val selected = active && !endOfChapter && PlaybackStateStore.sleepMinutes == minutes
+                    val selected = active && !endOfChapter && sleep.minutes == minutes
                     button.isSelected = selected
                     button.setTextColor(colorText)
                     button.background = rounded(if (selected) colorSelection else colorBackground, colorBorder)
@@ -1107,7 +1063,7 @@ class MainActivity : Activity() {
                 endOfChapterButton.background = rounded(if (endOfChapter) colorSelection else colorBackground, colorBorder)
                 dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.isEnabled = active
                 updatePlayerBar()
-                if (active && !endOfChapter) handler.postDelayed(this, SleepTimer.nextDisplayDelayMs())
+                if (active && !endOfChapter) handler.postDelayed(this, sleep.nextDisplayDelayMs())
             }
         }
         timerDialogRefresh?.let { handler.removeCallbacks(it) }
@@ -1307,7 +1263,7 @@ class MainActivity : Activity() {
             .show()
     }
 
-    private fun updatePlayerBar() {
+    private fun updatePlayerBar(snapshot: PlaybackSnapshot = playback.snapshot) {
         val displayedChapter = currentChapter
         val looping = loops.load(displayedChapter.audioVersion).enabled
         playerBookView?.text = "${readerBookName(displayedChapter.bookCode)}  ▾"
@@ -1322,22 +1278,22 @@ class MainActivity : Activity() {
         }
         val offline = downloads.availableFile(displayedChapter) != null
         playerOfflineView?.text = if (offline) "Offline" else "Online"
-        val position = PlaybackStateStore.displayPositionMs()
+        val position = snapshot.displayPositionMs()
         playerPositionView?.text = formatTime(position)
-        playerDurationView?.text = formatTime(PlaybackStateStore.durationMs)
-        playerSpeedView?.text = formatSpeed(PlaybackStateStore.speed)
-        val timerText = if (SleepTimer.isActive()) SleepTimer.shortLabel(this) else uiText("Hẹn giờ", "Timer")
+        playerDurationView?.text = formatTime(snapshot.durationMs)
+        playerSpeedView?.text = formatSpeed(snapshot.speed)
+        val timerText = if (snapshot.sleep.isActive()) snapshot.sleep.shortLabel(this) else uiText("Hẹn giờ", "Timer")
         if (playerTimerView?.text?.toString() != timerText) playerTimerView?.text = timerText
         playerTimerButton?.contentDescription = uiText("Hẹn giờ tắt", "Sleep timer")
         playerPlayButton?.setImageResource(
-            if (PlaybackStateStore.isPlaying || PlaybackStateStore.playWhenReady) {
+            if (snapshot.isPlaying || snapshot.playWhenReady) {
                 android.R.drawable.ic_media_pause
             } else {
                 android.R.drawable.ic_media_play
             }
         )
         playerProgressView?.takeUnless { isSeeking }?.let {
-            it.max = max(PlaybackStateStore.durationMs, 1)
+            it.max = max(snapshot.durationMs, 1)
             it.progress = position.coerceIn(0, it.max)
         }
     }
@@ -1353,52 +1309,69 @@ class MainActivity : Activity() {
             .apply()
     }
 
-    private val ticker = object : Runnable {
-        override fun run() {
-            val playingOrder = PlaybackStateStore.currentOrder
-            val audioVersion = PlaybackStateStore.audioVersion
-            if (playingOrder > 0 && (playingOrder != currentChapter.globalOrder || audioVersion != currentChapter.audioVersion)) {
-                if (!audioMatchesText(selectedTextVersion, audioVersion)) {
-                    selectedTextVersion = textVersionForAudio(audioVersion)
-                    if (secondaryTextVersion == selectedTextVersion) {
-                        secondaryTextVersion = null
-                        preferences.edit().remove(KEY_SECONDARY_TEXT_VERSION).apply()
-                    }
-                    books = repository.books(selectedTextVersion)
-                    preferences.edit().putString(KEY_TEXT_VERSION, selectedTextVersion).apply()
-                }
-                if (chapters.firstOrNull()?.audioVersion != audioVersion) chapters = repository.chapters(audioVersion)
-                chapters.firstOrNull { it.globalOrder == playingOrder }?.let {
-                    currentChapter = it
-                    readerData.recordVisit(it.globalOrder, it.bookCode, it.chapter)
-                    renderReader()
-                }
+    private val playbackListener: (PlaybackSnapshot) -> Unit = { snapshot ->
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            applyPlaybackSnapshot(snapshot)
+        } else {
+            handler.post {
+                if (!isFinishing && !isDestroyed) applyPlaybackSnapshot(snapshot)
             }
-            updatePlayerBar()
-            if (timerDialogDeadline != PlaybackStateStore.sleepDeadlineElapsed ||
-                timerDialogEndOfChapter != PlaybackStateStore.sleepEndOfChapter
-            ) {
-                timerDialogRefresh?.let {
-                    timerDialogDeadline = PlaybackStateStore.sleepDeadlineElapsed
-                    timerDialogEndOfChapter = PlaybackStateStore.sleepEndOfChapter
-                    handler.removeCallbacks(it)
-                    handler.post(it)
-                }
-            }
-            handler.postDelayed(this, 1_000)
         }
     }
 
-    private fun sendPlayerAction(action: String, configure: Intent.() -> Unit = {}) {
-        val intent = Intent(this, AudioPlayerService::class.java)
-            .setAction(action)
-            .apply(configure)
-        val needsForeground = action == AudioPlayerService.ACTION_PLAY_ORDER ||
-            action == AudioPlayerService.ACTION_TOGGLE || action == AudioPlayerService.ACTION_RESUME
-        if (needsForeground) {
-            startForegroundService(intent)
-        } else {
-            startService(intent)
+    private val playbackDisplayTick = object : Runnable {
+        override fun run() {
+            val snapshot = playback.snapshot
+            if (!resumed || !snapshot.isPlaying || snapshot.buffering) return
+            updatePlayerBar(snapshot)
+            handler.postDelayed(this, 1_000L)
+        }
+    }
+
+    private val sleepDisplayTick = object : Runnable {
+        override fun run() {
+            if (!resumed) return
+            playback.checkSleepExpiry()
+            val snapshot = playback.snapshot
+            updatePlayerBar(snapshot)
+            if (snapshot.sleep.deadlineElapsedMs > 0L && snapshot.sleep.remainingMs() > 0L) {
+                handler.postDelayed(this, snapshot.sleep.nextDisplayDelayMs())
+            }
+        }
+    }
+
+    private fun applyPlaybackSnapshot(snapshot: PlaybackSnapshot) {
+        val playingOrder = snapshot.currentOrder
+        val audioVersion = snapshot.audioVersion
+        if (playingOrder > 0 && (playingOrder != currentChapter.globalOrder || audioVersion != currentChapter.audioVersion)) {
+            if (!audioMatchesText(selectedTextVersion, audioVersion)) {
+                selectedTextVersion = textVersionForAudio(audioVersion)
+                if (secondaryTextVersion == selectedTextVersion) {
+                    secondaryTextVersion = null
+                    preferences.edit().remove(KEY_SECONDARY_TEXT_VERSION).apply()
+                }
+                books = repository.books(selectedTextVersion)
+                preferences.edit().putString(KEY_TEXT_VERSION, selectedTextVersion).apply()
+            }
+            if (chapters.firstOrNull()?.audioVersion != audioVersion) chapters = repository.chapters(audioVersion)
+            chapters.firstOrNull { it.globalOrder == playingOrder }?.let {
+                currentChapter = it
+                readerData.recordVisit(it.globalOrder, it.bookCode, it.chapter)
+                renderReader()
+            }
+        }
+        updatePlayerBar(snapshot)
+        timerDialogRefresh?.let {
+            handler.removeCallbacks(it)
+            it.run()
+        }
+        handler.removeCallbacks(playbackDisplayTick)
+        if (resumed && snapshot.isPlaying && !snapshot.buffering) {
+            handler.postDelayed(playbackDisplayTick, 1_000L)
+        }
+        handler.removeCallbacks(sleepDisplayTick)
+        if (resumed && snapshot.sleep.deadlineElapsedMs > 0L && snapshot.sleep.remainingMs() > 0L) {
+            handler.postDelayed(sleepDisplayTick, snapshot.sleep.nextDisplayDelayMs())
         }
     }
 
@@ -1497,10 +1470,10 @@ class MainActivity : Activity() {
         val version = currentChapter.audioVersion
         val loopChapters = chapters
         PlaybackLoopPresetsDialog(this, books, loopChapters, loops,
-            canActivate = { version == currentChapter.audioVersion && version == PlaybackStateStore.audioVersion },
+            canActivate = { version == currentChapter.audioVersion && version == playback.snapshot.audioVersion },
             onPlaybackChanged = onChanged@ { original, selection ->
-                if (version != currentChapter.audioVersion || version != PlaybackStateStore.audioVersion) return@onChanged
-                val playingOrder = PlaybackStateStore.currentOrder.takeIf { it > 0 } ?: currentChapter.globalOrder
+                if (version != currentChapter.audioVersion || version != playback.snapshot.audioVersion) return@onChanged
+                val playingOrder = playback.snapshot.currentOrder.takeIf { it > 0 } ?: currentChapter.globalOrder
                 if (selection.enabled && selection != original && playingOrder != selection.orders.first()) {
                     loopChapters.firstOrNull { it.globalOrder == selection.orders.first() }?.let {
                         selectChapter(it, restart = it.globalOrder == currentChapter.globalOrder)
@@ -2057,15 +2030,12 @@ class MainActivity : Activity() {
 
     companion object {
         private const val STATE_PREFERENCES = "state"
-        private const val KEY_LAST_ORDER = "lastOrder"
         private const val KEY_READER_ORDER = "readerOrder"
         private const val KEY_FONT_SIZE = "fontSize"
-        private const val KEY_SPEED = "speed"
         private const val KEY_PLAYER_PANEL_VISIBLE = "playerPanelVisible"
         private const val KEY_THEME_MODE = "themeMode"
         private const val KEY_TEXT_VERSION = "textVersion"
         private const val KEY_SECONDARY_TEXT_VERSION = "secondaryTextVersion"
-        private const val KEY_AUDIO_VERSION = "audioVersion"
         private const val KEY_ENGLISH_AUDIO = "englishAudioVersion"
         private const val KEY_KEEP_SCREEN_ON = "keepScreenOn"
         private const val REQUEST_EXPORT_BACKUP = 1926

@@ -44,10 +44,11 @@ class AppUpdateClient(
         val assets = releaseJson.getJSONArray("assets")
         val manifestAsset = (0 until assets.length()).map { assets.getJSONObject(it) }
             .singleOrNull { it.optString("name") == "update.json" }
-            ?: throw IOException("Bản phát hành chưa có thông tin cập nhật.")
+            ?: throw IOException(UiLanguage.text(context, "Bản phát hành chưa có thông tin cập nhật.", "Release is missing update metadata."))
         val manifestUrl = manifestAsset.getString("browser_download_url")
         requireReleaseUrl(manifestUrl, currentRepository)
-        val manifest = readJson(manifestUrl) ?: throw IOException("Thiếu thông tin cập nhật.")
+        val manifest = readJson(manifestUrl)
+            ?: throw IOException(UiLanguage.text(context, "Thiếu thông tin cập nhật.", "Missing update metadata."))
         val release = parseManifest(manifest, context.packageName, currentRepository)
         require((0 until assets.length()).map { assets.getJSONObject(it) }.any {
             it.optString("browser_download_url") == release.apkUrl && it.optLong("size") == release.sizeBytes
@@ -63,7 +64,9 @@ class AppUpdateClient(
     ): File {
         requireReleaseUrl(release.apkUrl, releaseRepository)
         val directory = File(context.cacheDir, "app-updates").apply {
-            if (!mkdirs() && !isDirectory) throw IOException("Không thể tạo thư mục cập nhật.")
+            if (!mkdirs() && !isDirectory) throw IOException(
+                UiLanguage.text(context, "Không thể tạo thư mục cập nhật.", "Could not create update folder.")
+            )
         }
         val target = File(directory, "update.apk")
         checkCancelled(cancelled)
@@ -121,7 +124,7 @@ class AppUpdateClient(
         val flags = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
         val installed = context.packageManager.getPackageInfo(context.packageName, flags)
         val archive = context.packageManager.getPackageArchiveInfo(file.absolutePath, flags)
-            ?: throw IOException("Tệp tải về không phải APK hợp lệ.")
+            ?: throw IOException(UiLanguage.text(context, "Tệp tải về không phải APK hợp lệ.", "Downloaded file is not a valid APK."))
         verifyPackageInfo(archive, installed, release, Build.VERSION.SDK_INT)
     }
 
@@ -130,7 +133,7 @@ class AppUpdateClient(
         try {
             if (allowNotFound && connection.responseCode == HttpURLConnection.HTTP_NOT_FOUND) return null
             if (connection.responseCode == HttpURLConnection.HTTP_FORBIDDEN || connection.responseCode == 429) {
-                throw IOException("GitHub đang giới hạn yêu cầu. Hãy thử lại sau.")
+                throw IOException(UiLanguage.text(context, "GitHub đang giới hạn yêu cầu. Hãy thử lại sau.", "GitHub rate limit reached. Please try again later."))
             }
             require(connection.responseCode == HttpURLConnection.HTTP_OK) { "HTTP ${connection.responseCode}" }
             val bytes = connection.inputStream.use { input ->
@@ -177,7 +180,7 @@ class AppUpdateClient(
             require(!location.isNullOrBlank()) { "Missing redirect location" }
             url = URL(url, location)
         }
-        throw IOException("Quá nhiều lần chuyển hướng khi tải cập nhật.")
+        throw IOException(UiLanguage.text(context, "Quá nhiều lần chuyển hướng khi tải cập nhật.", "Too many redirects while downloading update."))
     }
 
     companion object {

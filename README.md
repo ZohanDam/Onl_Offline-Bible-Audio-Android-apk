@@ -137,11 +137,13 @@ Documentation-only cleanup does not require a new app version.
 - Start with `git status`; preserve unrelated edits. Work in this checkout,
   not an older staging copy. Run `tools/verify.ps1` (or `tools/check_project.ps1`)
   before committing.
-- Reader UI: `MainActivity.kt`, `ReaderPalette.kt`; background playback:
-  `AudioPlayerService.kt`, `SleepTimer.kt`; loops: `PlaybackLoopStore.kt` and
-  the two `PlaybackLoop*Dialog.kt` files; search/bookmarks/progress:
-  `BibleSearch.kt`, `ReaderDataStore.kt`, `BibleSearchDialog.kt`,
-  `VerseActionDialog.kt`, `BookmarksDialog.kt`.
+- Reader UI: `MainActivity.kt`, `ReaderPalette.kt`; playback & sleep session:
+  `PlaybackSession.kt` (single owner of playback state, focus, loops,
+  checkpoints, and sleep timers; `MainActivity` subscribes without idle
+  polling) with `AudioPlayerService.kt` as the thin Android foreground/media
+  adapter; loops: `PlaybackLoopStore.kt` and the two `PlaybackLoop*Dialog.kt`
+  files; search/bookmarks/progress: `BibleSearch.kt`, `ReaderDataStore.kt`,
+  `BibleSearchDialog.kt`, `VerseActionDialog.kt`, `BookmarksDialog.kt`.
 - Preserve paused state, sleep/focus handling, signing identity, and existing
   downloaded filenames. NIV and Vietnamese audio storage must remain separate.
 - `app/src/main/assets/bible.db` is already complete. Do not rebuild or fetch

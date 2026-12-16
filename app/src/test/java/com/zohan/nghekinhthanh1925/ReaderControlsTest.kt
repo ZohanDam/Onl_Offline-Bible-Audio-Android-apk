@@ -35,8 +35,61 @@ import org.robolectric.shadows.ShadowAlertDialog
 class ReaderControlsTest {
     private val preferences get() = RuntimeEnvironment.getApplication()
         .getSharedPreferences("state", Context.MODE_PRIVATE)
+    private val session get() = PlaybackSession.shared(RuntimeEnvironment.getApplication())
+    private val snap get() = session.snapshot
+
+    private class TestPlayer(val callbacks: PlaybackPlayerCallbacks) : PlaybackPlayer {
+        override var currentPositionMs: Int = 0
+        override val durationMs: Int = 60_000
+        override var isPlaying: Boolean = false
+        override fun start() { isPlaying = true }
+        override fun pause() { isPlaying = false }
+        override fun seekTo(positionMs: Int) {
+            currentPositionMs = positionMs
+            callbacks.onSeekComplete(this)
+        }
+        override fun setSpeed(speed: Float) = Unit
+        override fun setVolume(volume: Float) = Unit
+        override fun release() { isPlaying = false }
+        fun completePrepare() = callbacks.onPrepared(this)
+    }
+
+    private class TestPlaybackHost : PlaybackHost {
+        var currentPlayer: TestPlayer? = null
+        override fun elapsedRealtimeMs(): Long = android.os.SystemClock.elapsedRealtime()
+        override fun bootCount(): Int = 0
+        override fun openPlayer(source: String, callbacks: PlaybackPlayerCallbacks): PlaybackPlayer =
+            TestPlayer(callbacks).also { currentPlayer = it }
+        override fun requestAudioFocus(): Boolean = true
+        override fun abandonAudioFocus() = Unit
+        override fun ensureForeground() = Unit
+        override fun leaveForeground(removeNotification: Boolean) = Unit
+        override fun syncPresentation(snapshot: PlaybackSnapshot, updateNotification: Boolean) = Unit
+        override fun scheduleProgressTick(delayMs: Long) = Unit
+        override fun cancelProgressTick() = Unit
+        override fun scheduleSleepExpiry(delayMs: Long) = Unit
+        override fun cancelSleepExpiry() = Unit
+        override fun showMessage(vietnamese: String, english: String, longDuration: Boolean) = Unit
+        override fun stopHostIfIdle() = Unit
+    }
+
+    private fun seedPlayback(
+        order: Int = 1,
+        audioVersion: String = "VIE1925",
+        positionMs: Int = 0,
+        playing: Boolean = true
+    ): TestPlaybackHost {
+        val host = TestPlaybackHost()
+        session.attachHost(host)
+        session.selectChapter(order, audioVersion, autoPlay = true, startFromBeginning = true)
+        host.currentPlayer!!.completePrepare()
+        if (positionMs > 0) session.seekTo(positionMs)
+        if (!playing) session.pause()
+        return host
+    }
 
     @Before fun reset() {
+        PlaybackSession.resetForTests()
         preferences.edit().clear().commit()
         RuntimeEnvironment.getApplication().getSharedPreferences(PlaybackLoopStore.PREFERENCES, Context.MODE_PRIVATE)
             .edit().clear().commit()
@@ -44,17 +97,6 @@ class ReaderControlsTest {
             .getSharedPreferences("audio_downloads_v2", Context.MODE_PRIVATE).edit().clear().commit()
         RuntimeEnvironment.getApplication()
             .getSharedPreferences(ReaderDataStore.PREFERENCES, Context.MODE_PRIVATE).edit().clear().commit()
-        PlaybackStateStore.currentOrder = 0
-        PlaybackStateStore.audioVersion = "VIE1925"
-        PlaybackStateStore.playWhenReady = false
-        PlaybackStateStore.isPlaying = false
-        PlaybackStateStore.positionMs = 0
-        PlaybackStateStore.positionUpdatedElapsed = 0
-        PlaybackStateStore.durationMs = 0
-        PlaybackStateStore.speed = 1f
-        PlaybackStateStore.sleepDeadlineElapsed = 0
-        PlaybackStateStore.sleepMinutes = 0
-        PlaybackStateStore.sleepEndOfChapter = false
     }
 
     private fun withReader(test: (MainActivity) -> Unit) {
@@ -110,36 +152,29 @@ class ReaderControlsTest {
         assertChapterIcons(activity)
         assertFalse(control(activity, "Chương trước").isEnabled)
         control(activity, "Chương sau").performClick()
-        assertEquals(2, PlaybackStateStore.currentOrder)
-        assertEquals(0, PlaybackStateStore.positionMs)
-        assertFalse(PlaybackStateStore.playWhenReady)
-        assertFalse(PlaybackStateStore.isPlaying)
+        assertEquals(2, snap.currentOrder)
+        assertEquals(0, snap.positionMs)
+        assertFalse(snap.playWhenReady)
+        assertFalse(snap.isPlaying)
         assertEquals("2", (control(activity, "Chọn chương") as TextView).text.toString())
-        val intent = shadowOf(RuntimeEnvironment.getApplication()).nextStartedService
-        assertEquals(AudioPlayerService.ACTION_SELECT_ORDER, intent.action)
-        assertFalse(intent.getBooleanExtra(AudioPlayerService.EXTRA_AUTO_PLAY, true))
+        assertNull("Paused navigation must not start AudioPlayerService",
+            shadowOf(RuntimeEnvironment.getApplication()).nextStartedService)
         control(activity, "Chương trước").performClick()
-        assertEquals(1, PlaybackStateStore.currentOrder)
-        assertFalse(PlaybackStateStore.playWhenReady)
+        assertEquals(1, snap.currentOrder)
+        assertFalse(snap.playWhenReady)
         control(activity, "Hiện bảng điều khiển").performClick()
         assertEquals(1, views(root(activity)).count { it.contentDescription == "Chương sau" })
         assertNotNull(control(activity, "Phát hoặc tạm dừng"))
     }
 
     @Test fun hiddenPlayerNavigationContinuesOnlyExistingPlayback() {
-        PlaybackStateStore.currentOrder = 2
-        PlaybackStateStore.isPlaying = true
-        PlaybackStateStore.playWhenReady = true
-        PlaybackStateStore.positionMs = 25_000
+        seedPlayback(order = 2, positionMs = 25_000, playing = true)
         withReader { activity ->
             control(activity, "Ẩn bảng điều khiển").performClick()
             control(activity, "Chương sau").performClick()
-            assertEquals(3, PlaybackStateStore.currentOrder)
-            assertEquals(0, PlaybackStateStore.positionMs)
-            assertTrue(PlaybackStateStore.playWhenReady)
-            val intent = shadowOf(RuntimeEnvironment.getApplication()).nextStartedService
-            assertEquals(AudioPlayerService.ACTION_PLAY_ORDER, intent.action)
-            assertTrue(intent.getBooleanExtra(AudioPlayerService.EXTRA_START_FROM_BEGINNING, false))
+            assertEquals(3, snap.currentOrder)
+            assertEquals(0, snap.positionMs)
+            assertTrue(snap.playWhenReady)
             assertNotNull(control(activity, "Hiện bảng điều khiển"))
         }
     }
@@ -151,9 +186,9 @@ class ReaderControlsTest {
             assertFalse(control(activity, "Chương sau").isEnabled)
             assertTrue(control(activity, "Chương trước").isEnabled)
             control(activity, "Chương sau").performClick()
-            assertEquals(1189, PlaybackStateStore.currentOrder)
+            assertEquals(1189, snap.currentOrder)
             control(activity, "Chương trước").performClick()
-            assertEquals(1188, PlaybackStateStore.currentOrder)
+            assertEquals(1188, snap.currentOrder)
             assertFalse(preferences.getBoolean("playerPanelVisible", true))
         }
     }
@@ -173,9 +208,9 @@ class ReaderControlsTest {
             shadowOf(Looper.getMainLooper()).idle()
             assertFalse(dialog.isShowing)
             assertEquals("NIV", preferences.getString("textVersion", null))
-            assertEquals("NIVUK", PlaybackStateStore.audioVersion)
-            assertEquals(929, PlaybackStateStore.currentOrder)
-            assertFalse(PlaybackStateStore.playWhenReady)
+            assertEquals("NIVUK", snap.audioVersion)
+            assertEquals(929, snap.currentOrder)
+            assertFalse(snap.playWhenReady)
             val chapter = (control(activity, "Chọn chương") as TextView).text
             assertTrue(views(root(activity)).filterIsInstance<TextView>().any { it.text.toString() == "Chapter $chapter" })
             assertNotNull(control(activity, "Hiện bảng điều khiển"))
@@ -188,20 +223,17 @@ class ReaderControlsTest {
     }
 
     @Test fun vie2010SelectionKeepsChapterAndExistingVietnamesePlayback() {
-        PlaybackStateStore.currentOrder = 20
-        PlaybackStateStore.isPlaying = true
-        PlaybackStateStore.playWhenReady = true
-        PlaybackStateStore.positionMs = 5_000
+        seedPlayback(order = 20, positionMs = 5_000, playing = true)
         withReader { activity ->
             control(activity, "Chọn bản dịch").performClick()
             val dialog = ShadowAlertDialog.getLatestAlertDialog()
             views(dialog.window!!.decorView).single { it.contentDescription == "VIE2010" }.performClick()
             assertEquals("VIE2010", preferences.getString("textVersion", null))
-            assertEquals("VIE1925", PlaybackStateStore.audioVersion)
-            assertEquals(20, PlaybackStateStore.currentOrder)
-            assertEquals(5_000, PlaybackStateStore.positionMs)
-            assertTrue(PlaybackStateStore.playWhenReady)
-            assertTrue(PlaybackStateStore.isPlaying)
+            assertEquals("VIE1925", snap.audioVersion)
+            assertEquals(20, snap.currentOrder)
+            assertEquals(5_000, snap.positionMs)
+            assertTrue(snap.playWhenReady)
+            assertTrue(snap.isPlaying)
         }
     }
 
@@ -221,18 +253,15 @@ class ReaderControlsTest {
     }
 
     @Test fun collapseButtonHidesPlayerWithoutStoppingAudio() {
-        PlaybackStateStore.currentOrder = 2
-        PlaybackStateStore.isPlaying = true
-        PlaybackStateStore.playWhenReady = true
-        PlaybackStateStore.positionMs = 5_000
+        seedPlayback(order = 2, positionMs = 5_000, playing = true)
         withReader { activity ->
             control(activity, "Thu gọn bảng điều khiển").performClick()
             assertFalse(views(root(activity)).any { it.contentDescription == "Phát hoặc tạm dừng" })
             assertNotNull(control(activity, "Hiện bảng điều khiển"))
             assertChapterIcons(activity)
-            assertTrue(PlaybackStateStore.isPlaying)
-            assertTrue(PlaybackStateStore.playWhenReady)
-            assertEquals(5_000, PlaybackStateStore.positionMs)
+            assertTrue(snap.isPlaying)
+            assertTrue(snap.playWhenReady)
+            assertEquals(5_000, snap.positionMs)
             assertFalse(preferences.getBoolean("playerPanelVisible", true))
             control(activity, "Hiện bảng điều khiển").performClick()
             assertNotNull(control(activity, "Thu gọn bảng điều khiển"))
@@ -330,7 +359,7 @@ class ReaderControlsTest {
     @Test fun nivukIsFirstDefaultAudioWhileTextStaysNivAndChooserRemembersNiv() {
         preferences.edit().putString("textVersion", "NIV").putInt("lastOrder", 929).commit()
         withReader { activity ->
-            assertEquals("NIVUK", PlaybackStateStore.audioVersion)
+            assertEquals("NIVUK", snap.audioVersion)
             assertEquals("NIV", preferences.getString("textVersion", null))
             assertTrue(views(root(activity)).filterIsInstance<TextView>().any { it.text.toString().contains("David Suchet") })
             control(activity, "Choose audio recording").performClick()
@@ -340,15 +369,15 @@ class ReaderControlsTest {
             assertEquals(0, dialog.listView.checkedItemPosition)
             shadowOf(dialog).clickOnItem(1)
             shadowOf(Looper.getMainLooper()).idle()
-            assertEquals("NIV", PlaybackStateStore.audioVersion)
+            assertEquals("NIV", snap.audioVersion)
             assertEquals("NIV", preferences.getString("englishAudioVersion", null))
-            assertEquals(929, PlaybackStateStore.currentOrder)
-            assertFalse(PlaybackStateStore.playWhenReady)
+            assertEquals(929, snap.currentOrder)
+            assertFalse(snap.playWhenReady)
             control(activity, "Next chapter").performClick()
-            assertEquals("NIV", PlaybackStateStore.audioVersion)
+            assertEquals("NIV", snap.audioVersion)
         }
         withReader { activity ->
-            assertEquals("NIV", PlaybackStateStore.audioVersion)
+            assertEquals("NIV", snap.audioVersion)
             control(activity, "Choose audio recording").performClick()
             val dialog = ShadowAlertDialog.getLatestAlertDialog()
             assertEquals(1, dialog.listView.checkedItemPosition)
@@ -388,15 +417,17 @@ class ReaderControlsTest {
             choices()[1].performClick()
             assertTrue(dialog.isShowing)
             assertTrue(choices()[1].isSelected)
-            assertEquals("NIV", PlaybackStateStore.audioVersion)
-            PlaybackStateStore.positionMs = 25_000
+            assertEquals("NIV", snap.audioVersion)
+            val host = seedPlayback(order = 3, audioVersion = "NIV", positionMs = 25_000, playing = false)
+            assertEquals(25_000, snap.positionMs)
             choices()[0].performClick()
             assertTrue(dialog.isShowing)
             assertTrue(choices()[0].isSelected)
-            assertEquals("NIVUK", PlaybackStateStore.audioVersion)
-            assertEquals(0, PlaybackStateStore.positionMs)
-            assertEquals(3, PlaybackStateStore.currentOrder)
-            assertFalse(PlaybackStateStore.playWhenReady)
+            assertEquals("NIVUK", snap.audioVersion)
+            assertEquals(0, snap.positionMs)
+            assertEquals(3, snap.currentOrder)
+            assertFalse(snap.playWhenReady)
+            assertNotNull(host)
             assertTrue(views(dialog.window!!.decorView).filterIsInstance<TextView>().any { it.text.toString().contains("NIVUK") })
             dialog.dismiss()
         }
@@ -414,8 +445,8 @@ class ReaderControlsTest {
             val labels = views(dialog.window!!.decorView).filterIsInstance<TextView>().map { it.text.toString() }
             assertFalse(labels.contains("Checking downloads..."))
             assertTrue(labels.any { it.matches(Regex("\\d+ / 1189 chapters")) })
-            assertEquals("NIVUK", PlaybackStateStore.audioVersion)
-            assertFalse(PlaybackStateStore.playWhenReady)
+            assertEquals("NIVUK", snap.audioVersion)
+            assertFalse(snap.playWhenReady)
             dialog.dismiss()
         }
     }
@@ -447,32 +478,24 @@ class ReaderControlsTest {
 
     @Test fun activeNivIsNotInterruptedOnOpeningReaderButSwitchingToNivukKeepsPlaying() {
         preferences.edit().putString("textVersion", "NIV").commit()
-        PlaybackStateStore.audioVersion = "NIV"
-        PlaybackStateStore.currentOrder = 3
-        PlaybackStateStore.isPlaying = true
-        PlaybackStateStore.playWhenReady = true
-        PlaybackStateStore.positionMs = 20_000
+        seedPlayback(order = 3, audioVersion = "NIV", positionMs = 20_000, playing = true)
         withReader { activity ->
-            assertEquals("NIV", PlaybackStateStore.audioVersion)
-            assertEquals(20_000, PlaybackStateStore.positionMs)
+            assertEquals("NIV", snap.audioVersion)
+            assertEquals(20_000, snap.positionMs)
             control(activity, "Choose audio recording").performClick()
             shadowOf(ShadowAlertDialog.getLatestAlertDialog()).clickOnItem(0)
             shadowOf(Looper.getMainLooper()).idle()
-            assertEquals("NIVUK", PlaybackStateStore.audioVersion)
-            assertTrue(PlaybackStateStore.playWhenReady)
-            assertEquals(0, PlaybackStateStore.positionMs)
-            assertEquals(3, PlaybackStateStore.currentOrder)
-            val intent = shadowOf(RuntimeEnvironment.getApplication()).nextStartedService
-            assertEquals(AudioPlayerService.ACTION_PLAY_ORDER, intent.action)
+            assertEquals("NIVUK", snap.audioVersion)
+            assertTrue(snap.playWhenReady)
+            assertEquals(0, snap.positionMs)
+            assertEquals(3, snap.currentOrder)
         }
     }
 
-    @Test fun nivukPlaybackTickerNeverSelectsANonexistentTextEdition() {
+    @Test fun nivukPlaybackUpdateNeverSelectsANonexistentTextEdition() {
         preferences.edit().putString("textVersion", "NIV").commit()
         withReader { activity ->
-            PlaybackStateStore.audioVersion = "NIVUK"
-            PlaybackStateStore.currentOrder = 4
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(2))
+            session.selectChapter(4, "NIVUK", autoPlay = false)
             assertEquals("NIV", preferences.getString("textVersion", null))
             assertTrue(views(root(activity)).filterIsInstance<TextView>().any { it.text.toString() == "Chapter 4" })
             val (_, rows) = menuRows(activity, "Settings")
@@ -492,7 +515,7 @@ class ReaderControlsTest {
         assertEquals("en", preferences.getString("uiLanguage", null))
         assertNotNull(control(activity, "Choose book"))
         assertEquals("VIE1925", preferences.getString("textVersion", "VIE1925"))
-        assertFalse(PlaybackStateStore.playWhenReady)
+        assertFalse(snap.playWhenReady)
         val (englishPopup, englishRows) = menuRows(activity, "Settings")
         assertSame(popup, englishPopup)
         assertEquals("Font", englishRows.first().contentDescription)
@@ -504,14 +527,13 @@ class ReaderControlsTest {
     }
 
     @Test fun dayNightButtonsApplyImmediatelyWithoutAnotherDialogOrAudioRestart() {
-        PlaybackStateStore.isPlaying = true
-        PlaybackStateStore.playWhenReady = true
+        seedPlayback(order = 1, playing = true)
         withReader { activity ->
             val (popup, rows) = menuRows(activity, "Cài đặt")
             views(rows[1]).single { it.contentDescription == "Đêm" }.performClick()
             assertTrue(popup.isShowing)
             assertEquals("dark", preferences.getString("themeMode", null))
-            assertTrue(PlaybackStateStore.isPlaying)
+            assertTrue(snap.isPlaying)
             val (darkPopup, darkRows) = menuRows(activity, "Cài đặt")
             assertSame(popup, darkPopup)
             assertTrue(views(darkRows[1]).single { it.contentDescription == "Đêm" }.isSelected)
@@ -519,7 +541,7 @@ class ReaderControlsTest {
             views(darkRows[1]).single { it.contentDescription == "Ngày" }.performClick()
             assertTrue(popup.isShowing)
             assertEquals("light", preferences.getString("themeMode", null))
-            assertTrue(PlaybackStateStore.playWhenReady)
+            assertTrue(snap.playWhenReady)
         }
     }
 
@@ -528,7 +550,7 @@ class ReaderControlsTest {
         control(activity, "Mở rộng bảng điều khiển").performClick()
         assertNotNull(control(activity, "Thu gọn bảng điều khiển"))
         assertNotNull(control(activity, "Phát hoặc tạm dừng"))
-        assertFalse(PlaybackStateStore.playWhenReady)
+        assertFalse(snap.playWhenReady)
     }
 
     @Test fun fontChooserPreviewsMultipleSizesWithoutClosingItOrTheSettingsMenu() = withReader { activity ->
@@ -542,7 +564,7 @@ class ReaderControlsTest {
             assertTrue(dialog.isShowing)
             assertTrue(popup.isShowing)
             assertEquals(size, preferences.getFloat("fontSize", 0f))
-            assertFalse(PlaybackStateStore.playWhenReady)
+            assertFalse(snap.playWhenReady)
         }
         dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick()
         shadowOf(Looper.getMainLooper()).idle()
@@ -586,12 +608,12 @@ class ReaderControlsTest {
         tagged(chapters, "loopChapter:3").performClick()
         chapters.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick()
         editor.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick()
-        assertEquals(3, PlaybackStateStore.currentOrder)
+        assertEquals(3, snap.currentOrder)
         assertTrue(popup.isShowing)
         assertTrue((popup.contentView as LinearLayout).getChildAt(loopIndex).isSelected)
         manager.dismiss()
         assertTrue(popup.isShowing)
-        assertFalse(PlaybackStateStore.playWhenReady)
+        assertFalse(snap.playWhenReady)
     }
 
     private fun loopDialog(activity: MainActivity): android.app.AlertDialog {
@@ -619,15 +641,15 @@ class ReaderControlsTest {
         val second = store.savePreset("VIE1925", "Morning", listOf(51, 2))
         val manager = loopManager(activity)
         tagged(manager, "loopPreset:${first.id}").performClick()
-        assertEquals(3, PlaybackStateStore.currentOrder)
+        assertEquals(3, snap.currentOrder)
         tagged(manager, "loopPreset:${second.id}").performClick()
-        assertEquals(51, PlaybackStateStore.currentOrder)
+        assertEquals(51, snap.currentOrder)
         assertEquals(second.id, store.selectedPresetId("VIE1925"))
-        assertFalse(PlaybackStateStore.playWhenReady)
+        assertFalse(snap.playWhenReady)
         tagged(manager, "loopOff").performClick()
         assertFalse(store.load("VIE1925").enabled)
         assertEquals(2, store.presets("VIE1925").size)
-        assertEquals(51, PlaybackStateStore.currentOrder)
+        assertEquals(51, snap.currentOrder)
         manager.dismiss()
     }
 
@@ -649,7 +671,7 @@ class ReaderControlsTest {
         editor.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick()
         assertFalse(editor.isShowing)
         assertEquals(listOf("Evening", "Morning"), store.presets("VIE1925").map { it.name })
-        assertFalse(PlaybackStateStore.playWhenReady)
+        assertFalse(snap.playWhenReady)
     }
 
     @Test fun renamingAndDeletingActiveLoopPreserveAudioStateAndOtherPresets() = withReader { activity ->
@@ -657,9 +679,7 @@ class ReaderControlsTest {
         val active = store.savePreset("VIE1925", "Evening", listOf(1, 3))
         val other = store.savePreset("VIE1925", "Morning", listOf(2))
         store.activatePreset("VIE1925", active.id)
-        PlaybackStateStore.isPlaying = true
-        PlaybackStateStore.playWhenReady = true
-        PlaybackStateStore.positionMs = 17_000
+        seedPlayback(order = 1, positionMs = 17_000, playing = true)
         val manager = loopManager(activity)
         tagged(manager, "loopOptions:${active.id}").performClick()
         shadowOf(ShadowAlertDialog.getLatestAlertDialog()).clickOnItem(1)
@@ -668,8 +688,8 @@ class ReaderControlsTest {
         rename.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick()
         assertEquals("Night reading", store.presets("VIE1925").first().name)
         assertEquals(active.id, store.selectedPresetId("VIE1925"))
-        assertEquals(17_000, PlaybackStateStore.positionMs)
-        assertTrue(PlaybackStateStore.playWhenReady)
+        assertEquals(17_000, snap.positionMs)
+        assertTrue(snap.playWhenReady)
         tagged(manager, "loopOptions:${active.id}").performClick()
         shadowOf(ShadowAlertDialog.getLatestAlertDialog()).clickOnItem(2)
         val confirm = ShadowAlertDialog.getLatestAlertDialog()
@@ -678,8 +698,8 @@ class ReaderControlsTest {
         shadowOf(Looper.getMainLooper()).idle()
         assertFalse(store.load("VIE1925").enabled)
         assertEquals(listOf(other), store.presets("VIE1925"))
-        assertTrue(PlaybackStateStore.playWhenReady)
-        assertEquals(17_000, PlaybackStateStore.positionMs)
+        assertTrue(snap.playWhenReady)
+        assertEquals(17_000, snap.positionMs)
         manager.dismiss()
     }
 
@@ -688,7 +708,7 @@ class ReaderControlsTest {
         val active = store.savePreset("VIE1925", "Evening", listOf(1, 3))
         val other = store.savePreset("VIE1925", "Morning", listOf(2))
         store.activatePreset("VIE1925", active.id)
-        PlaybackStateStore.positionMs = 17_000
+        seedPlayback(order = 1, positionMs = 17_000, playing = false)
         val manager = loopManager(activity)
         tagged(manager, "loopOptions:${other.id}").performClick()
         shadowOf(ShadowAlertDialog.getLatestAlertDialog()).clickOnItem(0)
@@ -699,8 +719,8 @@ class ReaderControlsTest {
         assertEquals(active.id, store.selectedPresetId("VIE1925"))
         assertEquals(PlaybackLoopSelection(true, listOf(1, 3)), store.load("VIE1925"))
         assertEquals(listOf(2) + (51..90).toList(), store.presets("VIE1925").last().orders)
-        assertEquals(17_000, PlaybackStateStore.positionMs)
-        assertFalse(PlaybackStateStore.playWhenReady)
+        assertEquals(17_000, snap.positionMs)
+        assertFalse(snap.playWhenReady)
         manager.dismiss()
     }
 
@@ -708,16 +728,14 @@ class ReaderControlsTest {
         val store = PlaybackLoopStore(activity)
         val preset = store.savePreset("VIE1925", "Evening", listOf(3, 1))
         store.activatePreset("VIE1925", preset.id)
-        PlaybackStateStore.positionMs = 17_000
-        PlaybackStateStore.isPlaying = true
-        PlaybackStateStore.playWhenReady = true
+        seedPlayback(order = 1, positionMs = 17_000, playing = true)
         val manager = loopManager(activity)
         tagged(manager, "loopOptions:${preset.id}").performClick()
         shadowOf(ShadowAlertDialog.getLatestAlertDialog()).clickOnItem(0)
         ShadowAlertDialog.getLatestAlertDialog().getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick()
-        assertEquals(1, PlaybackStateStore.currentOrder)
-        assertEquals(17_000, PlaybackStateStore.positionMs)
-        assertTrue(PlaybackStateStore.playWhenReady)
+        assertEquals(1, snap.currentOrder)
+        assertEquals(17_000, snap.positionMs)
+        assertTrue(snap.playWhenReady)
         manager.dismiss()
     }
 
@@ -737,11 +755,9 @@ class ReaderControlsTest {
         shadowOf(Looper.getMainLooper()).idle()
         dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick()
         assertEquals(PlaybackLoopSelection(true, listOf(3, 1)), PlaybackLoopStore(activity).load("VIE1925"))
-        assertEquals(3, PlaybackStateStore.currentOrder)
-        assertFalse(PlaybackStateStore.playWhenReady)
-        val intent = shadowOf(RuntimeEnvironment.getApplication()).nextStartedService
-        assertEquals(AudioPlayerService.ACTION_SELECT_ORDER, intent.action)
-        assertFalse(intent.getBooleanExtra(AudioPlayerService.EXTRA_AUTO_PLAY, true))
+        assertEquals(3, snap.currentOrder)
+        assertFalse(snap.playWhenReady)
+        assertNull(shadowOf(RuntimeEnvironment.getApplication()).nextStartedService)
     }
 
     @Test fun loopWholeBooksAppendInChosenOrderAndCancelDoesNotSave() = withReader { activity ->
@@ -758,8 +774,8 @@ class ReaderControlsTest {
         reopened.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick()
         assertEquals((51..90).toList() + (1..50).toList(), PlaybackLoopStore(activity).load("VIE1925").orders)
         assertEquals("Evening", PlaybackLoopStore(activity).presets("VIE1925").single().name)
-        assertEquals(51, PlaybackStateStore.currentOrder)
-        assertFalse(PlaybackStateStore.playWhenReady)
+        assertEquals(51, snap.currentOrder)
+        assertFalse(snap.playWhenReady)
     }
 
     @Test fun emptyLoopCannotBeAppliedAsEnabled() = withReader { activity ->
@@ -780,15 +796,10 @@ class ReaderControlsTest {
         tagged(chapters, "loopChapter:3").performClick()
         chapters.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick()
         shadowOf(Looper.getMainLooper()).idle()
-        PlaybackStateStore.currentOrder = 2
-        PlaybackStateStore.isPlaying = true
-        PlaybackStateStore.playWhenReady = true
+        seedPlayback(order = 2, playing = true)
         dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick()
-        assertEquals(1, PlaybackStateStore.currentOrder)
-        assertTrue(PlaybackStateStore.playWhenReady)
-        val intent = shadowOf(RuntimeEnvironment.getApplication()).nextStartedService
-        assertEquals(AudioPlayerService.ACTION_PLAY_ORDER, intent.action)
-        assertEquals(1, intent.getIntExtra(AudioPlayerService.EXTRA_ORDER, -1))
+        assertEquals(1, snap.currentOrder)
+        assertTrue(snap.playWhenReady)
     }
 
     @Test fun collapsedLoopArrowsWrapAtBibleBoundariesWithoutAutoplay() {
@@ -798,23 +809,23 @@ class ReaderControlsTest {
         withReader { activity ->
             assertTrue(control(activity, "Chương sau").isEnabled)
             control(activity, "Chương sau").performClick()
-            assertEquals(1, PlaybackStateStore.currentOrder)
+            assertEquals(1, snap.currentOrder)
             assertTrue(control(activity, "Chương trước").isEnabled)
             control(activity, "Chương trước").performClick()
-            assertEquals(1189, PlaybackStateStore.currentOrder)
+            assertEquals(1189, snap.currentOrder)
             assertTrue(PlaybackLoopStore(activity).load("VIE1925").enabled)
-            assertFalse(PlaybackStateStore.playWhenReady)
+            assertFalse(snap.playWhenReady)
         }
     }
 
     @Test fun singleChapterLoopArrowRestartsPositionWithoutAutoplay() {
         PlaybackLoopStore(RuntimeEnvironment.getApplication()).save("VIE1925", PlaybackLoopSelection(true, listOf(1)))
+        seedPlayback(order = 1, positionMs = 20_000, playing = false)
         withReader { activity ->
-            PlaybackStateStore.positionMs = 20_000
             control(activity, "Chương sau").performClick()
-            assertEquals(1, PlaybackStateStore.currentOrder)
-            assertEquals(0, PlaybackStateStore.positionMs)
-            assertFalse(PlaybackStateStore.playWhenReady)
+            assertEquals(1, snap.currentOrder)
+            assertEquals(0, snap.positionMs)
+            assertFalse(snap.playWhenReady)
             assertTrue(PlaybackLoopStore(activity).load("VIE1925").enabled)
         }
     }
@@ -826,13 +837,13 @@ class ReaderControlsTest {
             val dialog = ShadowAlertDialog.getLatestAlertDialog()
             views(dialog.window!!.decorView).filterIsInstance<Button>().single { it.text.toString() == "3" }.performClick()
             assertEquals(PlaybackLoopSelection(false, listOf(1, 2)), PlaybackLoopStore(activity).load("VIE1925"))
-            assertEquals(3, PlaybackStateStore.currentOrder)
-            assertFalse(PlaybackStateStore.playWhenReady)
+            assertEquals(3, snap.currentOrder)
+            assertFalse(snap.playWhenReady)
         }
     }
 
     @Test fun timerCountdownUpdatesInWholeMinutesInPlayerAndDialog() {
-        SleepTimer.start(RuntimeEnvironment.getApplication(), 15)
+        session.setSleepMinutes(15)
         withReader { activity ->
             assertTrue(views(root(activity)).filterIsInstance<TextView>().any { it.text.toString() == "15 ph" })
             control(activity, "Hẹn giờ tắt").performClick()
@@ -846,12 +857,11 @@ class ReaderControlsTest {
             assertEquals("15 ph", countdown.text.toString())
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMinutes(1))
             shadowOf(Looper.getMainLooper()).idle()
-            val remaining = SleepTimer.countdown(activity)
+            val remaining = snap.sleep.countdown(activity)
             assertEquals("14 ph", remaining)
             assertEquals(remaining, countdown.text.toString())
             assertTrue(views(root(activity)).filterIsInstance<TextView>().any { it.text.toString() == remaining })
-            SleepTimer.start(activity, 30)
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(2))
+            session.setSleepMinutes(30)
             assertEquals("30 ph", countdown.text.toString())
             assertTrue(choices.single { it.text.toString() == "30 phút" }.isSelected)
             dialog.dismiss()
@@ -862,7 +872,7 @@ class ReaderControlsTest {
     }
 
     @Test fun timerDialogStopsRefreshingOffScreenAndCatchesUpOnResume() {
-        SleepTimer.start(RuntimeEnvironment.getApplication(), 15)
+        session.setSleepMinutes(15)
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
         try {
             val activity = controller.get()
@@ -874,8 +884,8 @@ class ReaderControlsTest {
             assertEquals("15 ph", countdown.text.toString())
             controller.resume()
             shadowOf(Looper.getMainLooper()).idle()
-            assertEquals(SleepTimer.countdown(activity), countdown.text.toString())
-            assertTrue(SleepTimer.remainingMs() < 900_000)
+            assertEquals(snap.sleep.countdown(activity), countdown.text.toString())
+            assertTrue(snap.sleep.remainingMs() < 900_000)
             dialog.dismiss()
         } finally {
             controller.pause().stop().destroy()
@@ -883,14 +893,13 @@ class ReaderControlsTest {
     }
 
     @Test fun sepiaThemeAndKeepScreenOnApplyImmediatelyWithoutRestartingAudio() {
-        PlaybackStateStore.isPlaying = true
-        PlaybackStateStore.playWhenReady = true
+        seedPlayback(order = 1, playing = true)
         withReader { activity ->
             val (popup, rows) = menuRows(activity, "Cài đặt")
             views(rows[1]).single { it.contentDescription == "Giấy ấm" }.performClick()
             assertTrue(popup.isShowing)
             assertEquals("sepia", preferences.getString("themeMode", null))
-            assertTrue(PlaybackStateStore.isPlaying)
+            assertTrue(snap.isPlaying)
             val keepRow = (popup.contentView as LinearLayout)
                 .let { container -> (0 until container.childCount).map { container.getChildAt(it) } }
                 .single { it.contentDescription == "Giữ sáng màn hình" }
@@ -919,7 +928,7 @@ class ReaderControlsTest {
         assertEquals("NIV", preferences.getString("secondaryTextVersion", null))
         assertTrue(views(root(activity)).filterIsInstance<TextView>().any { it.text.toString().contains("VIE1925 + NIV") })
         assertTrue(views(root(activity)).filterIsInstance<TextView>().any { it.text.toString().contains("In the beginning") })
-        assertFalse(PlaybackStateStore.playWhenReady)
+        assertFalse(snap.playWhenReady)
 
         // Switching primary to NIV clears duplicate secondary cleanly.
         control(activity, "Chọn bản dịch").performClick()
@@ -951,25 +960,26 @@ class ReaderControlsTest {
         assertNotNull(views(root(activity)).single { it.tag == "verse:1" }.background)
     }
 
-    @Test fun endOfChapterTimerButtonUpdatesPlayerAndDialog() = withReader { activity ->
+    @Test fun endOfChapterTimerButtonUpdatesPlayerAndDialogImmediately() = withReader { activity ->
         control(activity, "Hẹn giờ tắt").performClick()
         val dialog = ShadowAlertDialog.getLatestAlertDialog()
         tagged(dialog, "sleepEndOfChapter").performClick()
-        val intent = shadowOf(RuntimeEnvironment.getApplication()).nextStartedService
-        assertEquals(AudioPlayerService.ACTION_SLEEP, intent.action)
-        assertEquals(SleepTimer.END_OF_CHAPTER, intent.getIntExtra(AudioPlayerService.EXTRA_MINUTES, 0))
-        SleepTimer.startEndOfChapter(activity)
-        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(2))
+        assertTrue(snap.sleep.endOfChapter)
         assertTrue(views(root(activity)).filterIsInstance<TextView>().any { it.text.toString() == "Hết ch." })
         assertTrue(tagged(dialog, "sleepEndOfChapter").isSelected)
         dialog.dismiss()
+    }
+
+    @Test fun pausedReaderHasZeroIdlePollingCallbacks() = withReader { _ ->
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(Duration.ZERO, shadowOf(Looper.getMainLooper()).nextScheduledTaskTime)
     }
 
     @Test fun bookPickerShowsSearchRecentChaptersAndProgress() = withReader { activity ->
         views(root(activity)).single { it.tag == "chapterReadToggle" }.performClick()
         assertTrue(ReaderDataStore(activity).isRead(1))
         control(activity, "Chương sau").performClick()
-        assertEquals(2, PlaybackStateStore.currentOrder)
+        assertEquals(2, snap.currentOrder)
 
         control(activity, "Chọn sách").performClick()
         val picker = ShadowAlertDialog.getLatestAlertDialog()
@@ -977,8 +987,8 @@ class ReaderControlsTest {
         assertNotNull(tagged(picker, "recentChapter:1"))
         assertTrue(views(picker.window!!.decorView).filterIsInstance<TextView>().any { it.text.toString() == "1/50" })
         tagged(picker, "recentChapter:1").performClick()
-        assertEquals(1, PlaybackStateStore.currentOrder)
-        assertFalse(PlaybackStateStore.playWhenReady)
+        assertEquals(1, snap.currentOrder)
+        assertFalse(snap.playWhenReady)
     }
 
     @Test fun downloadsDialogPersistsWifiOnlySwitch() = withReader { activity ->

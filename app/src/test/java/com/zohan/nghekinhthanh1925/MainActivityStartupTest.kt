@@ -19,21 +19,12 @@ import org.robolectric.annotation.LooperMode
 @LooperMode(LooperMode.Mode.PAUSED)
 class MainActivityStartupTest {
     @Before fun reset() {
+        PlaybackSession.resetForTests()
         val context = RuntimeEnvironment.getApplication()
         context.getSharedPreferences("state", Context.MODE_PRIVATE).edit().clear().commit()
         context.getSharedPreferences("audio_downloads_v2", Context.MODE_PRIVATE).edit().clear().commit()
         context.getSharedPreferences(PlaybackLoopStore.PREFERENCES, Context.MODE_PRIVATE).edit().clear().commit()
         context.getSharedPreferences(ReaderDataStore.PREFERENCES, Context.MODE_PRIVATE).edit().clear().commit()
-        PlaybackStateStore.currentOrder = 0
-        PlaybackStateStore.audioVersion = "VIE1925"
-        PlaybackStateStore.playWhenReady = false
-        PlaybackStateStore.isPlaying = false
-        PlaybackStateStore.durationMs = 0
-        PlaybackStateStore.positionMs = 0
-        PlaybackStateStore.positionUpdatedElapsed = 0
-        PlaybackStateStore.sleepDeadlineElapsed = 0
-        PlaybackStateStore.sleepMinutes = 0
-        PlaybackStateStore.sleepEndOfChapter = false
     }
 
     private fun launch(expectedVersion: String) {
@@ -56,27 +47,27 @@ class MainActivityStartupTest {
     @Test fun freshInstallOpensReader() = launch("VIE1925")
 
     @Test fun savedNivSelectionOpensReader() {
-        RuntimeEnvironment.getApplication().getSharedPreferences("state", Context.MODE_PRIVATE)
+        val context = RuntimeEnvironment.getApplication()
+        context.getSharedPreferences("state", Context.MODE_PRIVATE)
             .edit().putString("textVersion", "NIV").putInt("lastOrder", 929).commit()
         launch("NIV")
-        assertEquals("NIVUK", PlaybackStateStore.audioVersion)
+        assertEquals("NIVUK", PlaybackSession.shared(context).snapshot.audioVersion)
     }
 
     @Test fun savedMaxMcLeanChoiceStillOpensReader() {
-        RuntimeEnvironment.getApplication().getSharedPreferences("state", Context.MODE_PRIVATE)
+        val context = RuntimeEnvironment.getApplication()
+        context.getSharedPreferences("state", Context.MODE_PRIVATE)
             .edit().putString("textVersion", "NIV").putString("englishAudioVersion", "NIV").commit()
         launch("NIV")
-        assertEquals("NIV", PlaybackStateStore.audioVersion)
+        assertEquals("NIV", PlaybackSession.shared(context).snapshot.audioVersion)
     }
 
     @Test fun activeNivukAudioOpensWithNivTextRatherThanANonexistentNivukTextVersion() {
-        PlaybackStateStore.audioVersion = "NIVUK"
-        PlaybackStateStore.currentOrder = 929
-        PlaybackStateStore.isPlaying = true
-        PlaybackStateStore.playWhenReady = true
+        val context = RuntimeEnvironment.getApplication()
+        PlaybackSession.shared(context).selectChapter(929, "NIVUK", autoPlay = true)
         launch("NIV")
-        assertEquals("NIVUK", PlaybackStateStore.audioVersion)
-        assertTrue(PlaybackStateStore.playWhenReady)
+        assertEquals("NIVUK", PlaybackSession.shared(context).snapshot.audioVersion)
+        assertTrue(PlaybackSession.shared(context).snapshot.playWhenReady)
     }
 
     @Test fun savedDarkModeOpensReader() {

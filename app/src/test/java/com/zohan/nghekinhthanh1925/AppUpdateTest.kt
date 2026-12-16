@@ -334,4 +334,24 @@ class AppUpdateTest {
 
     @Test fun verifiedUpdateLaunchesAndroidInstaller() = verifyInstallFlow(true)
     @Test fun installPermissionReturnsToVerifiedInstallerFlow() = verifyInstallFlow(false)
+
+    @Test fun updateClientLocalizesRateLimitAndManifestErrorsForEnglishUi() {
+        UiLanguage.set(context, true)
+        val rateLimited = AppUpdateClient(context) { url ->
+            Response(url, ByteArray(0), status = 429)
+        }
+        val rateError = assertThrows(java.io.IOException::class.java) { rateLimited.latest() }
+        assertTrue("English UI must receive English rate-limit message: ${rateError.message}",
+            rateError.message!!.contains("rate limit", ignoreCase = true))
+
+        val missingManifest = AppUpdateClient(context) { url ->
+            val body = if (url.toString() == AppUpdateClient.REPOSITORY_API_URL) repository().toString()
+            else JSONObject().put("draft", false).put("prerelease", false).put("assets", JSONArray()).toString()
+            Response(url, body.toByteArray())
+        }
+        val manifestError = assertThrows(java.io.IOException::class.java) { missingManifest.latest() }
+        assertTrue("English UI must receive English manifest message: ${manifestError.message}",
+            manifestError.message!!.contains("metadata", ignoreCase = true))
+        UiLanguage.set(context, false)
+    }
 }
