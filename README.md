@@ -74,18 +74,19 @@ the local installer. A different existing installer is archived first.
 
 Open this project folder in Android Studio. Use JDK 21, Android SDK 35, and Git.
 Android Studio supplies the SDK location in the untracked `local.properties`.
-Keep caches/builds outside OneDrive; run these commands from the project root:
+When checked out inside OneDrive, `app/build.gradle.kts` and `tools/verify.ps1`
+automatically place build outputs and caches under `%LOCALAPPDATA%\NgheKinhThanh1925\`
+(and reuse `%USERPROFILE%\.gradle`) so builds do not clutter OneDrive.
+
+Run verification from the project root:
 
 ```powershell
-$env:JAVA_HOME = 'C:\Program Files\Android\Android Studio\jbr'
-$env:GRADLE_USER_HOME = "$env:LOCALAPPDATA\NgheKinhThanh1925\gradle"
-$build = "$env:LOCALAPPDATA\NgheKinhThanh1925\build"
-.\tools\check_project.ps1
-.\tools\test_release_tools.ps1
-.\gradlew.bat testDebugUnitTest lintRelease assembleRelease "-PngheBuildDir=$build" "-PdebugKeystore=$env:USERPROFILE\.android\debug.keystore"
+.\tools\verify.ps1              # checks, release-tool & Python tests, unit tests, lint, release APK
+.\tools\verify.ps1 -Mode Fast   # fast layout, release-tool, and Python parser checks only
+.\tools\verify.ps1 -Mode Test   # fast checks + Android unit tests
 ```
 
-The release APK is `$build\outputs\apk\release\app-release.apk`.
+The release APK is `$env:LOCALAPPDATA\NgheKinhThanh1925\build\outputs\apk\release\app-release.apk`.
 Robolectric tests simulate Android; they do not replace testing on a real phone.
 Use the existing private signing key, not a newly generated key. Its certificate
 SHA-256 is `364b713d0baf12a9c45ed74b5c224b8bc8a10d24582eb61939c380456914c613`.
@@ -98,6 +99,7 @@ For an app change, increment `versionCode` and `versionName` in
 Sign in with Git Credential Manager using an account with repository write access.
 
 ```powershell
+$build = "$env:LOCALAPPDATA\NgheKinhThanh1925\build"
 .\tools\publish_release.ps1 -ApkPath "$build\outputs\apk\release\app-release.apk" -SourceCommit (git rev-parse HEAD) -Notes 'Describe the app changes.'
 ```
 

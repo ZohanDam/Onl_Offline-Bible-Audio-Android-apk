@@ -4,7 +4,10 @@ plugins {
 
 val externalBuildDir = providers.gradleProperty("ngheBuildDir").orNull
     ?: providers.environmentVariable("NGHEKINHTHANH_BUILD_DIR").orNull
-layout.buildDirectory.set(if (externalBuildDir != null) file(externalBuildDir) else file("build2"))
+    ?: providers.environmentVariable("LOCALAPPDATA").orNull
+        ?.takeIf { rootDir.absolutePath.contains("OneDrive", ignoreCase = true) }
+        ?.let { "$it\\NgheKinhThanh1925\\build" }
+layout.buildDirectory.set(if (externalBuildDir != null) file(externalBuildDir) else file("build"))
 
 android {
     namespace = "com.zohan.nghekinhthanh1925"
