@@ -26,8 +26,8 @@ android {
         applicationId = "com.zohan.nghekinhthanh1925"
         minSdk = 26
         targetSdk = 35
-        versionCode = 31
-        versionName = "2.29"
+        versionCode = 32
+        versionName = "2.30"
     }
 
     buildTypes {
