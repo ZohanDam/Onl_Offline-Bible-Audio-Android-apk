@@ -42,6 +42,8 @@ class ReaderControlsTest {
             .edit().clear().commit()
         RuntimeEnvironment.getApplication()
             .getSharedPreferences("audio_downloads_v2", Context.MODE_PRIVATE).edit().clear().commit()
+        RuntimeEnvironment.getApplication()
+            .getSharedPreferences(ReaderDataStore.PREFERENCES, Context.MODE_PRIVATE).edit().clear().commit()
         PlaybackStateStore.currentOrder = 0
         PlaybackStateStore.audioVersion = "VIE1925"
         PlaybackStateStore.playWhenReady = false
@@ -52,6 +54,7 @@ class ReaderControlsTest {
         PlaybackStateStore.speed = 1f
         PlaybackStateStore.sleepDeadlineElapsed = 0
         PlaybackStateStore.sleepMinutes = 0
+        PlaybackStateStore.sleepEndOfChapter = false
     }
 
     private fun withReader(test: (MainActivity) -> Unit) {
@@ -247,17 +250,26 @@ class ReaderControlsTest {
 
     @Test fun gearMenuHasLabeledOptionsAndStructuredAboutLast() = withReader { activity ->
         val (popup, rows) = menuRows(activity, "Cài đặt")
-        val labels = listOf("Cỡ chữ", "Ngôn ngữ và giao diện", "Phát lặp", "Kiểm tra cập nhật", "Giới thiệu")
+        val labels = listOf(
+            "Cỡ chữ",
+            "Ngôn ngữ và giao diện",
+            "Tìm kiếm",
+            "Đánh dấu",
+            "Phát lặp",
+            "Giữ sáng màn hình",
+            "Kiểm tra cập nhật",
+            "Giới thiệu"
+        )
         assertEquals(labels, rows.map { it.contentDescription.toString() })
-        listOf(0, 2, 3, 4).forEach { index ->
+        listOf(0, 2, 3, 4, 5, 6, 7).forEach { index ->
             val row = rows[index]
             val label = labels[index]
             assertTrue(views(row).filterIsInstance<TextView>().any { it.text.toString() == label })
         }
         assertEquals(listOf("VN", "EN"), views(rows[1]).filterIsInstance<TextView>().map { it.text.toString() })
-        assertEquals(listOf("Ngày", "Đêm"), views(rows[1]).filterIsInstance<ImageButton>().map { it.contentDescription.toString() })
+        assertEquals(listOf("Ngày", "Giấy ấm", "Đêm"), views(rows[1]).filterIsInstance<ImageButton>().map { it.contentDescription.toString() })
         assertTrue(views(rows[1]).single { it.contentDescription == "VN" }.isSelected)
-        assertTrue("Update must use a distinct vector icon", rows[3].getChildAt(0) is ImageView)
+        assertTrue("Update must use a distinct vector icon", rows[6].getChildAt(0) is ImageView)
         rows.last().performClick()
         assertTrue(popup.isShowing)
         val dialog = ShadowAlertDialog.getLatestAlertDialog()
@@ -280,8 +292,19 @@ class ReaderControlsTest {
             assertTrue(texts.contains("Chapter 2"))
             assertFalse(texts.contains("Chương 2"))
             val (_, rows) = menuRows(activity, "Settings")
-            assertEquals(listOf("Font", "Language and appearance", "Loop playback", "Check for updates", "About"),
-                rows.map { it.contentDescription.toString() })
+            assertEquals(
+                listOf(
+                    "Font",
+                    "Language and appearance",
+                    "Search",
+                    "Bookmarks",
+                    "Loop playback",
+                    "Keep screen on",
+                    "Check for updates",
+                    "About"
+                ),
+                rows.map { it.contentDescription.toString() }
+            )
             rows.last().performClick()
             val dialog = ShadowAlertDialog.getLatestAlertDialog()
             val about = views(dialog.window!!.decorView).filterIsInstance<TextView>().map { it.text.toString() }
@@ -551,7 +574,8 @@ class ReaderControlsTest {
 
     @Test fun applyingLoopKeepsSettingsOpenAndRefreshesItsStatus() = withReader { activity ->
         val (popup, rows) = menuRows(activity, "Cài đặt")
-        rows[2].performClick()
+        val loopIndex = rows.indexOfFirst { it.contentDescription == "Phát lặp" }
+        rows[loopIndex].performClick()
         val manager = ShadowAlertDialog.getLatestAlertDialog()
         assertTrue(popup.isShowing)
         manager.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick()
@@ -564,7 +588,7 @@ class ReaderControlsTest {
         editor.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick()
         assertEquals(3, PlaybackStateStore.currentOrder)
         assertTrue(popup.isShowing)
-        assertTrue((popup.contentView as LinearLayout).getChildAt(2).isSelected)
+        assertTrue((popup.contentView as LinearLayout).getChildAt(loopIndex).isSelected)
         manager.dismiss()
         assertTrue(popup.isShowing)
         assertFalse(PlaybackStateStore.playWhenReady)
@@ -856,5 +880,114 @@ class ReaderControlsTest {
         } finally {
             controller.pause().stop().destroy()
         }
+    }
+
+    @Test fun sepiaThemeAndKeepScreenOnApplyImmediatelyWithoutRestartingAudio() {
+        PlaybackStateStore.isPlaying = true
+        PlaybackStateStore.playWhenReady = true
+        withReader { activity ->
+            val (popup, rows) = menuRows(activity, "Cài đặt")
+            views(rows[1]).single { it.contentDescription == "Giấy ấm" }.performClick()
+            assertTrue(popup.isShowing)
+            assertEquals("sepia", preferences.getString("themeMode", null))
+            assertTrue(PlaybackStateStore.isPlaying)
+            val keepRow = (popup.contentView as LinearLayout)
+                .let { container -> (0 until container.childCount).map { container.getChildAt(it) } }
+                .single { it.contentDescription == "Giữ sáng màn hình" }
+            assertFalse(keepRow.isSelected)
+            keepRow.performClick()
+            assertTrue(preferences.getBoolean("keepScreenOn", false))
+            assertTrue(shadowOf(activity.window).getFlag(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON))
+            val updatedKeepRow = (popup.contentView as LinearLayout)
+                .let { container -> (0 until container.childCount).map { container.getChildAt(it) } }
+                .single { it.contentDescription == "Giữ sáng màn hình" }
+            assertTrue(updatedKeepRow.isSelected)
+            updatedKeepRow.performClick()
+            assertFalse(preferences.getBoolean("keepScreenOn", true))
+            assertFalse(shadowOf(activity.window).getFlag(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON))
+        }
+    }
+
+    @Test fun bilingualModeDisplaysSecondaryTranslationAndClearsWhenPrimaryMatches() = withReader { activity ->
+        control(activity, "Chọn bản dịch").performClick()
+        val versionDialog = ShadowAlertDialog.getLatestAlertDialog()
+        tagged(versionDialog, "bilingualChoiceButton").performClick()
+        val secondaryDialog = ShadowAlertDialog.getLatestAlertDialog()
+        // Options: Off (0), VIE2010 (1), NIV (2)
+        shadowOf(secondaryDialog).clickOnItem(2)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals("NIV", preferences.getString("secondaryTextVersion", null))
+        assertTrue(views(root(activity)).filterIsInstance<TextView>().any { it.text.toString().contains("VIE1925 + NIV") })
+        assertTrue(views(root(activity)).filterIsInstance<TextView>().any { it.text.toString().contains("In the beginning") })
+        assertFalse(PlaybackStateStore.playWhenReady)
+
+        // Switching primary to NIV clears duplicate secondary cleanly.
+        control(activity, "Chọn bản dịch").performClick()
+        val reopened = ShadowAlertDialog.getLatestAlertDialog()
+        views(reopened.window!!.decorView).single { it.contentDescription == "NIV" }.performClick()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertNull(preferences.getString("secondaryTextVersion", null))
+        assertFalse(views(root(activity)).filterIsInstance<TextView>().any { it.text.toString().contains("+ NIV") })
+    }
+
+    @Test fun verseTapBookmarksHighlightsAndCopiesWithCitation() = withReader { activity ->
+        val verseView = views(root(activity)).single { it.tag == "verse:1" }
+        verseView.performClick()
+        val dialog = ShadowAlertDialog.getLatestAlertDialog()
+        tagged(dialog, "verseCopy").performClick()
+        val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        val copied = clipboard.primaryClip!!.getItemAt(0).text.toString()
+        assertTrue(copied.contains("1:1"))
+        assertTrue(copied.contains("VIE1925"))
+
+        views(root(activity)).single { it.tag == "verse:1" }.performClick()
+        tagged(ShadowAlertDialog.getLatestAlertDialog(), "verseBookmark").performClick()
+        assertTrue(ReaderDataStore(activity).markFor("GEN", 1, "1")!!.bookmarked)
+        assertTrue((views(root(activity)).single { it.tag == "verse:1" } as TextView).text.toString().startsWith("★ "))
+
+        views(root(activity)).single { it.tag == "verse:1" }.performClick()
+        tagged(ShadowAlertDialog.getLatestAlertDialog(), "verseHighlight:YELLOW").performClick()
+        assertEquals(VerseHighlight.YELLOW, ReaderDataStore(activity).markFor("GEN", 1, "1")!!.highlight)
+        assertNotNull(views(root(activity)).single { it.tag == "verse:1" }.background)
+    }
+
+    @Test fun endOfChapterTimerButtonUpdatesPlayerAndDialog() = withReader { activity ->
+        control(activity, "Hẹn giờ tắt").performClick()
+        val dialog = ShadowAlertDialog.getLatestAlertDialog()
+        tagged(dialog, "sleepEndOfChapter").performClick()
+        val intent = shadowOf(RuntimeEnvironment.getApplication()).nextStartedService
+        assertEquals(AudioPlayerService.ACTION_SLEEP, intent.action)
+        assertEquals(SleepTimer.END_OF_CHAPTER, intent.getIntExtra(AudioPlayerService.EXTRA_MINUTES, 0))
+        SleepTimer.startEndOfChapter(activity)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(2))
+        assertTrue(views(root(activity)).filterIsInstance<TextView>().any { it.text.toString() == "Hết ch." })
+        assertTrue(tagged(dialog, "sleepEndOfChapter").isSelected)
+        dialog.dismiss()
+    }
+
+    @Test fun bookPickerShowsSearchRecentChaptersAndProgress() = withReader { activity ->
+        views(root(activity)).single { it.tag == "chapterReadToggle" }.performClick()
+        assertTrue(ReaderDataStore(activity).isRead(1))
+        control(activity, "Chương sau").performClick()
+        assertEquals(2, PlaybackStateStore.currentOrder)
+
+        control(activity, "Chọn sách").performClick()
+        val picker = ShadowAlertDialog.getLatestAlertDialog()
+        assertNotNull(tagged(picker, "bookPickerSearch"))
+        assertNotNull(tagged(picker, "recentChapter:1"))
+        assertTrue(views(picker.window!!.decorView).filterIsInstance<TextView>().any { it.text.toString() == "1/50" })
+        tagged(picker, "recentChapter:1").performClick()
+        assertEquals(1, PlaybackStateStore.currentOrder)
+        assertFalse(PlaybackStateStore.playWhenReady)
+    }
+
+    @Test fun downloadsDialogPersistsWifiOnlySwitch() = withReader { activity ->
+        control(activity, "Tải xuống").performClick()
+        val dialog = ShadowAlertDialog.getLatestAlertDialog()
+        val wifiSwitch = tagged(dialog, "wifiOnlySwitch") as Switch
+        assertFalse(wifiSwitch.isChecked)
+        wifiSwitch.performClick()
+        assertTrue(AudioDownloadStore(activity).isWifiOnly())
+        dialog.dismiss()
     }
 }

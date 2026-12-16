@@ -3,6 +3,7 @@ package com.zohan.nghekinhthanh1925
 import android.content.Context
 import android.content.Intent
 import android.app.DownloadManager
+import android.net.ConnectivityManager
 import android.os.Environment
 import java.io.File
 
@@ -41,16 +42,29 @@ class AudioDownloadStore(private val context: Context) {
             writeOrders(KEY_FAILED, failed)
             count
         }
-        if (added > 0) {
+        if (added > 0 && !(isWifiOnly() && isMeteredNetwork())) {
             startService(AudioDownloadService.ACTION_START)
         }
         return added
     }
 
     fun resumeIfNeeded() {
-        if (queuedOrders().isNotEmpty()) {
+        if (queuedOrders().isNotEmpty() && !(isWifiOnly() && isMeteredNetwork())) {
             startService(AudioDownloadService.ACTION_START)
         }
+    }
+
+    fun isWifiOnly(): Boolean = preferences.getBoolean(KEY_WIFI_ONLY, false)
+
+    fun setWifiOnly(enabled: Boolean) {
+        preferences.edit().putBoolean(KEY_WIFI_ONLY, enabled).apply()
+    }
+
+    fun isMeteredNetwork(): Boolean = try {
+        val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        manager?.isActiveNetworkMetered == true
+    } catch (_: Exception) {
+        false
     }
 
     fun summary(chapters: Collection<BibleChapter>): DownloadSummary {
@@ -249,6 +263,7 @@ class AudioDownloadStore(private val context: Context) {
         private const val KEY_QUEUED = "queued"
         private const val KEY_ACTIVE = "active"
         private const val KEY_FAILED = "failed"
+        private const val KEY_WIFI_ONLY = "wifi_only"
         private val LOCK = Any()
     }
 }

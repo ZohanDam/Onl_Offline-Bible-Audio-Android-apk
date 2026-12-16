@@ -30,6 +30,7 @@ class AudioPlayerService : Service() {
     private lateinit var repository: BibleRepository
     private lateinit var downloads: AudioDownloadStore
     private lateinit var loops: PlaybackLoopStore
+    private lateinit var readerData: ReaderDataStore
     private lateinit var preferences: android.content.SharedPreferences
     private lateinit var chapters: List<BibleChapter>
     private lateinit var mediaSession: MediaSession
@@ -87,6 +88,7 @@ class AudioPlayerService : Service() {
         repository = BibleRepository(applicationContext)
         downloads = AudioDownloadStore(applicationContext)
         loops = PlaybackLoopStore(applicationContext)
+        readerData = ReaderDataStore(applicationContext)
         preferences = getSharedPreferences(STATE_PREFERENCES, Context.MODE_PRIVATE)
         PlaybackStateStore.audioVersion = preferences.getString(KEY_AUDIO_VERSION, "VIE1925") ?: "VIE1925"
         chapters = repository.chapters(PlaybackStateStore.audioVersion)
@@ -110,8 +112,12 @@ class AudioPlayerService : Service() {
                 override fun onSkipToNext() = playRelative(1)
                 override fun onSkipToPrevious() = playPrevious()
                 override fun onRewind() = rewindFifteenSeconds()
+                override fun onFastForward() = forwardFifteenSeconds()
                 override fun onCustomAction(action: String, extras: Bundle?) {
-                    if (action == ACTION_REWIND_15) rewindFifteenSeconds()
+                    when (action) {
+                        ACTION_REWIND_15 -> rewindFifteenSeconds()
+                        ACTION_FORWARD_15 -> forwardFifteenSeconds()
+                    }
                 }
                 override fun onSeekTo(pos: Long) = seekTo(pos.toInt())
                 override fun onStop() = stopPlayback()
@@ -153,6 +159,7 @@ class AudioPlayerService : Service() {
             ACTION_NEXT -> playRelative(1)
             ACTION_PREVIOUS -> playPrevious()
             ACTION_REWIND_15 -> rewindFifteenSeconds()
+            ACTION_FORWARD_15 -> forwardFifteenSeconds()
             ACTION_CHECK_SLEEP -> expireSleepIfNeeded()
             ACTION_SEEK -> seekTo(intent.getIntExtra(EXTRA_POSITION, 0))
             ACTION_SPEED -> setSpeed(intent.getFloatExtra(EXTRA_SPEED, PlaybackStateStore.speed))
@@ -270,6 +277,16 @@ class AudioPlayerService : Service() {
             }
             player.setOnCompletionListener {
                 if (generation != playbackGeneration || !PlaybackStateStore.playWhenReady) return@setOnCompletionListener
+                readerData.markRead(chapter.globalOrder, true)
+                if (SleepTimer.isEndOfChapter()) {
+                    SleepTimer.cancel(this)
+                    handler.removeCallbacksAndMessages(SLEEP_TOKEN)
+                    pausePlayback()
+                    seekTo(0)
+                    preferences.edit().putLong(chapter.positionKey, 0L).apply()
+                    Toast.makeText(this, UiLanguage.text(this, "Đã hết giờ nghe.", "Sleep timer finished."), Toast.LENGTH_SHORT).show()
+                    return@setOnCompletionListener
+                }
                 val next = loops.load(chapter.audioVersion).relativeOrder(chapter.globalOrder, 1)
                     ?: chapters.firstOrNull { it.globalOrder == chapter.globalOrder + 1 }?.globalOrder
                 if (next == null) {
@@ -377,6 +394,14 @@ class AudioPlayerService : Service() {
         if (!prepared) return
         try {
             mediaPlayer?.let { seekTo((it.currentPosition - 15_000).coerceAtLeast(0)) }
+        } catch (_: IllegalStateException) {
+        }
+    }
+
+    private fun forwardFifteenSeconds() {
+        if (!prepared) return
+        try {
+            mediaPlayer?.let { seekTo((it.currentPosition + 15_000).coerceAtMost(it.duration.coerceAtLeast(0))) }
         } catch (_: IllegalStateException) {
         }
     }
@@ -589,6 +614,11 @@ class AudioPlayerService : Service() {
                 UiLanguage.text(this, "Chương sau", "Next chapter"),
                 ACTION_NEXT
             ))
+            .addAction(notificationAction(
+                R.drawable.ic_forward_15,
+                UiLanguage.text(this, "Tua tới 15 giây", "Forward 15 seconds"),
+                ACTION_FORWARD_15
+            ))
             .setStyle(
                 Notification.MediaStyle()
                     .setMediaSession(mediaSession.sessionToken)
@@ -633,6 +663,7 @@ class AudioPlayerService : Service() {
             PlaybackState.ACTION_PAUSE or
             PlaybackState.ACTION_SKIP_TO_NEXT or
             PlaybackState.ACTION_REWIND or
+            PlaybackState.ACTION_FAST_FORWARD or
             PlaybackState.ACTION_SEEK_TO or
             PlaybackState.ACTION_STOP
         val state = if (PlaybackStateStore.isPlaying && buffering) {
@@ -647,6 +678,8 @@ class AudioPlayerService : Service() {
             // Android 13+ fills the previous slot with this custom action.
             .addCustomAction(ACTION_REWIND_15,
                 UiLanguage.text(this, "Lùi 15 giây", "Rewind 15 seconds"), R.drawable.ic_rewind_15)
+            .addCustomAction(ACTION_FORWARD_15,
+                UiLanguage.text(this, "Tua tới 15 giây", "Forward 15 seconds"), R.drawable.ic_forward_15)
             .setState(
                 state,
                 PlaybackStateStore.positionMs.toLong(),
@@ -685,6 +718,7 @@ class AudioPlayerService : Service() {
         const val ACTION_NEXT = "com.zohan.nghekinhthanh1925.NEXT"
         const val ACTION_PREVIOUS = "com.zohan.nghekinhthanh1925.PREVIOUS"
         const val ACTION_REWIND_15 = "com.zohan.nghekinhthanh1925.REWIND_15"
+        const val ACTION_FORWARD_15 = "com.zohan.nghekinhthanh1925.FORWARD_15"
         const val ACTION_CHECK_SLEEP = "com.zohan.nghekinhthanh1925.CHECK_SLEEP"
         const val ACTION_SEEK = "com.zohan.nghekinhthanh1925.SEEK"
         const val ACTION_SPEED = "com.zohan.nghekinhthanh1925.SPEED"

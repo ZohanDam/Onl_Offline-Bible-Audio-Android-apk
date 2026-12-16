@@ -23,6 +23,7 @@ class MainActivityStartupTest {
         context.getSharedPreferences("state", Context.MODE_PRIVATE).edit().clear().commit()
         context.getSharedPreferences("audio_downloads_v2", Context.MODE_PRIVATE).edit().clear().commit()
         context.getSharedPreferences(PlaybackLoopStore.PREFERENCES, Context.MODE_PRIVATE).edit().clear().commit()
+        context.getSharedPreferences(ReaderDataStore.PREFERENCES, Context.MODE_PRIVATE).edit().clear().commit()
         PlaybackStateStore.currentOrder = 0
         PlaybackStateStore.audioVersion = "VIE1925"
         PlaybackStateStore.playWhenReady = false
@@ -32,6 +33,7 @@ class MainActivityStartupTest {
         PlaybackStateStore.positionUpdatedElapsed = 0
         PlaybackStateStore.sleepDeadlineElapsed = 0
         PlaybackStateStore.sleepMinutes = 0
+        PlaybackStateStore.sleepEndOfChapter = false
     }
 
     private fun launch(expectedVersion: String) {
@@ -40,7 +42,7 @@ class MainActivityStartupTest {
             val activity = controller.setup().get()
             val texts = textViews(activity.findViewById(android.R.id.content))
             assertTrue("Edition selector must be visible", texts.any { it.contains(expectedVersion) })
-            assertTrue("Chapter text must be visible", texts.any { it.length > 200 })
+            assertTrue("Chapter text must be visible", texts.sumOf { it.length } > 500)
         } finally {
             controller.pause().stop().destroy()
         }

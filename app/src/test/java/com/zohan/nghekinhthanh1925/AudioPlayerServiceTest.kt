@@ -38,6 +38,7 @@ class AudioPlayerServiceTest {
         context.getSharedPreferences("state", Context.MODE_PRIVATE).edit().clear().commit()
         context.getSharedPreferences("audio_downloads_v2", Context.MODE_PRIVATE).edit().clear().commit()
         context.getSharedPreferences(PlaybackLoopStore.PREFERENCES, Context.MODE_PRIVATE).edit().clear().commit()
+        context.getSharedPreferences(ReaderDataStore.PREFERENCES, Context.MODE_PRIVATE).edit().clear().commit()
         PlaybackStateStore.currentOrder = 0
         PlaybackStateStore.isPlaying = false
         PlaybackStateStore.playWhenReady = false
@@ -48,6 +49,7 @@ class AudioPlayerServiceTest {
         PlaybackStateStore.speed = 1f
         PlaybackStateStore.sleepDeadlineElapsed = 0
         PlaybackStateStore.sleepMinutes = 0
+        PlaybackStateStore.sleepEndOfChapter = false
         ShadowMediaPlayer.setMediaInfoProvider { ShadowMediaPlayer.MediaInfo(60_000, 1000) }
         controller = Robolectric.buildService(AudioPlayerService::class.java).create()
         service = controller.get()
@@ -670,14 +672,65 @@ class AudioPlayerServiceTest {
         }.invoke(service) as PlaybackState
         assertEquals(0L, state.actions and PlaybackState.ACTION_SKIP_TO_PREVIOUS)
         assertNotEquals(0L, state.actions and PlaybackState.ACTION_SKIP_TO_NEXT)
-        assertEquals(AudioPlayerService.ACTION_REWIND_15, state.customActions.single().action)
+        assertNotEquals(0L, state.actions and PlaybackState.ACTION_FAST_FORWARD)
+        assertEquals(listOf(AudioPlayerService.ACTION_REWIND_15, AudioPlayerService.ACTION_FORWARD_15),
+            state.customActions.map { it.action })
         val notification = AudioPlayerService::class.java.getDeclaredMethod("buildNotification").apply {
             isAccessible = true
         }.invoke(service) as Notification
-        assertEquals(listOf(AudioPlayerService.ACTION_REWIND_15, AudioPlayerService.ACTION_TOGGLE, AudioPlayerService.ACTION_NEXT),
-            notification.actions.map { shadowOf(it.actionIntent).savedIntent.action })
+        assertEquals(
+            listOf(
+                AudioPlayerService.ACTION_REWIND_15,
+                AudioPlayerService.ACTION_TOGGLE,
+                AudioPlayerService.ACTION_NEXT,
+                AudioPlayerService.ACTION_FORWARD_15
+            ),
+            notification.actions.map { shadowOf(it.actionIntent).savedIntent.action }
+        )
         action(AudioPlayerService.ACTION_REWIND_15)
+        action(AudioPlayerService.ACTION_FORWARD_15)
         assertFalse(PlaybackStateStore.playWhenReady)
         assertNull(player())
+    }
+
+    @Test fun forwardMovesFifteenSecondsWithoutChangingChapterOrPauseState() {
+        select(2, "NIV", true)
+        prepare()
+        action(AudioPlayerService.ACTION_PAUSE)
+        seek(20_000)
+        action(AudioPlayerService.ACTION_FORWARD_15)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(35_000, player()!!.currentPosition)
+        assertEquals(35_000, PlaybackStateStore.positionMs)
+        assertEquals(2, PlaybackStateStore.currentOrder)
+        assertFalse(player()!!.isPlaying)
+        assertFalse(PlaybackStateStore.playWhenReady)
+        seek(55_000)
+        action(AudioPlayerService.ACTION_FORWARD_15)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(60_000, player()!!.currentPosition)
+    }
+
+    @Test fun endOfChapterTimerStopsAtCompletionMarksChapterReadAndRespectsReboot() {
+        select(1, "VIE1925", false)
+        PlaybackLoopStore(service).save("VIE1925", PlaybackLoopSelection(true, listOf(1, 2)))
+        select(1, "VIE1925", true)
+        prepare()
+        timer(SleepTimer.END_OF_CHAPTER)
+        assertTrue(SleepTimer.isEndOfChapter())
+        assertTrue(SleepTimer.isActive())
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(60))
+        assertEquals(1, PlaybackStateStore.currentOrder)
+        assertFalse(PlaybackStateStore.isPlaying)
+        assertFalse(PlaybackStateStore.playWhenReady)
+        assertFalse(SleepTimer.isEndOfChapter())
+        assertFalse(SleepTimer.isActive())
+        assertTrue(ReaderDataStore(service).isRead(1))
+
+        timer(SleepTimer.END_OF_CHAPTER)
+        Settings.Global.putInt(service.contentResolver, Settings.Global.BOOT_COUNT, 456)
+        SleepTimer.restore(service)
+        assertFalse(SleepTimer.isEndOfChapter())
+        assertFalse(SleepTimer.isActive())
     }
 }

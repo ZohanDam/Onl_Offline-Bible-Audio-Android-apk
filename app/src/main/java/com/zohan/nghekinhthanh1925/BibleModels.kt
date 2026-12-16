@@ -73,6 +73,7 @@ object PlaybackStateStore {
     @Volatile var speed: Float = 1.0f
     @Volatile var sleepDeadlineElapsed: Long = 0
     @Volatile var sleepMinutes: Int = 0
+    @Volatile var sleepEndOfChapter: Boolean = false
 
     fun displayPositionMs(): Int {
         if (!isPlaying || positionUpdatedElapsed == 0L) return positionMs

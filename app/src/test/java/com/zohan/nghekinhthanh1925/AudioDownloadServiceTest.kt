@@ -221,4 +221,27 @@ class AudioDownloadServiceTest {
         assertNull(store.availableFile(chapters[0]))
         assertEquals(setOf(chapters[0].downloadKey), store.failedOrders())
     }
+
+    @Test fun wifiOnlyPausesOnMeteredNetworkWithoutFailingAndDownloadsOnWifi() {
+        store.setWifiOnly(true)
+        val requests = AtomicInteger()
+        service.isMeteredNetwork = { true }
+        service.connectionFactory = { url ->
+            requests.incrementAndGet()
+            Response(url)
+        }
+        start(chapters.take(2))
+        assertEquals(0, requests.get())
+        assertEquals(2, store.queuedOrders().size)
+        assertTrue(store.failedOrders().isEmpty())
+        assertTrue(shadowOf(service).isStoppedBySelf)
+        assertFalse((AudioDownloadService::class.java.getDeclaredField("wakeLock").apply { isAccessible = true }
+            .get(service) as? android.os.PowerManager.WakeLock)?.isHeld == true)
+
+        service.isMeteredNetwork = { false }
+        service.onStartCommand(Intent(service, AudioDownloadService::class.java).setAction(AudioDownloadService.ACTION_START), 0, 2)
+        await { store.queuedOrders().isEmpty() && (field("liveWorkers") as AtomicInteger).get() == 0 }
+        assertEquals(2, requests.get())
+        assertEquals(2, store.summary(chapters.take(2)).downloaded)
+    }
 }

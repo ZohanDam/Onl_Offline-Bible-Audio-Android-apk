@@ -35,6 +35,7 @@ class AudioDownloadService : Service() {
     private var foregroundStarted = false
     @Volatile private var destroyed = false
     internal var connectionFactory: (URL) -> HttpURLConnection = { it.openConnection() as HttpURLConnection }
+    internal var isMeteredNetwork: () -> Boolean = { store.isMeteredNetwork() }
 
     override fun onCreate() {
         super.onCreate()
@@ -74,6 +75,14 @@ class AudioDownloadService : Service() {
             stopWhenIdle()
             return
         }
+        if (blockedByWifiOnly()) {
+            if (!foregroundStarted) {
+                startForeground(NOTIFICATION_ID, buildNotification(DownloadSummary(0, orders.size, 0, 0, 0L)))
+                foregroundStarted = true
+            }
+            pauseForWifiOnly()
+            return
+        }
         if (!foregroundStarted) {
             startForeground(NOTIFICATION_ID, buildNotification(DownloadSummary(0, orders.size, 0, 0, 0L)))
             foregroundStarted = true
@@ -105,6 +114,10 @@ class AudioDownloadService : Service() {
 
     private fun workerLoop() {
         while (!Thread.currentThread().isInterrupted) {
+            if (blockedByWifiOnly()) {
+                pauseForWifiOnly()
+                return
+            }
             val order = workQueue.poll() ?: return
             if (cancelled.remove(order) || !store.isQueued(order)) {
                 scheduled.remove(order)
@@ -220,6 +233,22 @@ class AudioDownloadService : Service() {
             updateNotification()
         }
         if (scheduled.isEmpty()) stopWhenIdle()
+    }
+
+    private fun blockedByWifiOnly(): Boolean = store.isWifiOnly() && isMeteredNetwork()
+
+    @Synchronized
+    private fun pauseForWifiOnly() {
+        workQueue.clear()
+        scheduled.clear()
+        store.resetActive()
+        wakeLock?.takeIf { it.isHeld }?.release()
+        wakeLock = null
+        if (foregroundStarted) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            foregroundStarted = false
+        }
+        stopSelf()
     }
 
     @Synchronized

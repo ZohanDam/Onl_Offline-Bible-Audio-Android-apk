@@ -148,6 +148,90 @@ class BibleRepository(private val context: Context) : Closeable {
         }
     }
 
+    fun allBookNames(): Map<String, List<String>> {
+        val result = HashMap<String, MutableList<String>>()
+        database.rawQuery("SELECT book_code, name FROM version_books", null).use { cursor ->
+            while (cursor.moveToNext()) {
+                result.getOrPut(cursor.getString(0)) { mutableListOf() }.add(cursor.getString(1))
+            }
+        }
+        return result
+    }
+
+    fun searchVerses(
+        versionCode: String,
+        rawQuery: String,
+        maxResults: Int = 80,
+        isCancelled: () -> Boolean = { false }
+    ): List<VerseSearchResult> {
+        val query = rawQuery.trim()
+        if (query.length < 2) return emptyList()
+        val bookNames = books(versionCode).associate { it.code to it.name }
+        val useDirectLike = versionCode == "NIV"
+        val results = ArrayList<VerseSearchResult>(minOf(maxResults, 32))
+        if (useDirectLike) {
+            val escaped = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            val lowerQuery = query.lowercase(java.util.Locale.ROOT)
+            database.rawQuery(
+                """
+                SELECT v.book_code, v.chapter_number, v.verse_number, v.text
+                FROM version_verses v
+                JOIN books b ON b.code = v.book_code
+                WHERE v.version_code = ? AND v.text LIKE ? ESCAPE '\'
+                ORDER BY b.book_order, v.chapter_number, v.verse_order
+                LIMIT ?
+                """.trimIndent(),
+                arrayOf(versionCode, "%$escaped%", (maxResults * 2).toString())
+            ).use { cursor ->
+                while (cursor.moveToNext() && results.size < maxResults) {
+                    if (isCancelled()) return emptyList()
+                    val text = cursor.getString(3)
+                    if (!text.lowercase(java.util.Locale.ROOT).contains(lowerQuery)) continue
+                    val code = cursor.getString(0)
+                    results.add(
+                        VerseSearchResult(
+                            bookCode = code,
+                            bookName = bookNames[code] ?: code,
+                            chapter = cursor.getInt(1),
+                            verseNumber = cursor.getString(2),
+                            text = text
+                        )
+                    )
+                }
+            }
+            return results
+        }
+        val foldedQuery = BibleSearch.foldVietnamese(query)
+        if (foldedQuery.length < 2) return emptyList()
+        database.rawQuery(
+            """
+            SELECT v.book_code, v.chapter_number, v.verse_number, v.text
+            FROM version_verses v
+            JOIN books b ON b.code = v.book_code
+            WHERE v.version_code = ?
+            ORDER BY b.book_order, v.chapter_number, v.verse_order
+            """.trimIndent(),
+            arrayOf(versionCode)
+        ).use { cursor ->
+            while (cursor.moveToNext() && results.size < maxResults) {
+                if (isCancelled()) return emptyList()
+                val text = cursor.getString(3)
+                if (!BibleSearch.foldVietnamese(text).contains(foldedQuery)) continue
+                val code = cursor.getString(0)
+                results.add(
+                    VerseSearchResult(
+                        bookCode = code,
+                        bookName = bookNames[code] ?: code,
+                        chapter = cursor.getInt(1),
+                        verseNumber = cursor.getString(2),
+                        text = text
+                    )
+                )
+            }
+        }
+        return results
+    }
+
     private fun englishChapter(audioVersion: String, selection: String, arguments: Array<String>): BibleChapter? {
         return database.rawQuery(
             """

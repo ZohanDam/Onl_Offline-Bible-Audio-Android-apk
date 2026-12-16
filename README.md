@@ -25,8 +25,20 @@ original private key. Versions 2.15 and later share the current signing identity
 ## Use The App
 
 - Read VIE1925, VIE2010, or NIV offline. Each has 66 books and 1,189 chapters.
+  Tap the version label under the chapter title to switch versions or turn on
+  bilingual reading (interleaved primary + secondary translation).
+- Search offline by keyword (including accent-insensitive Vietnamese) or jump
+  directly to a passage (for example `Giăng 3:16`, `giang 3`, or `Ps 23`) from
+  the Book picker or Settings.
+- Tap any verse to copy or share it with its reference, bookmark it, or apply a
+  soft highlight color. View saved verses and save/restore a backup file
+  (bookmarks, highlights, reading progress, and playback loops) from Settings.
+- Recent chapters and per-book reading/listening progress appear gently in the
+  Book picker. Chapters are marked finished automatically when audio completes,
+  or manually at the bottom of a chapter.
 - Audio is streamed or downloaded inside the app, never bundled with the APK.
-  Download a chapter, a book, or the whole Bible; downloads use up to 12 workers.
+  Download a chapter, a book, or the whole Bible; downloads use up to 12 workers
+  and include a Wi-Fi-only toggle.
 - Download storage counts load in the background. Notifications are rate-limited;
   idle download workers exit instead of repeatedly waking the CPU.
 - VIE1925 audio needs about 1.16 GB; NIV audio needs about 1.08 GB.
@@ -39,14 +51,16 @@ original private key. Versions 2.15 and later share the current signing identity
   Existing NIV files are retained. English text remains NIV, not NIVUK text.
 - Use the speaker icon to hide/show playback controls. Chapter navigation remains
   available. Changing chapters while paused does not start playback.
-- Settings includes font size, VN/EN interface language, day/night icons, and
-  named playback loops. Save books or chapters in selection order; repeat the
-  whole selection. Selecting outside the active loop turns looping off, but
-  keeps saved loops. NIV and VIE1925 loops are separate.
+- Settings includes font size (up to 30 pt), VN/EN interface language, Day /
+  Warm Paper (Sepia) / Night themes, search, bookmarks, named playback loops,
+  and an optional Keep screen on toggle (off by default). Save books or chapters
+  in selection order; repeat the whole selection. Selecting outside the active
+  loop turns looping off, but keeps saved loops. NIV and VIE1925 loops are separate.
 - Settings stays open when choosing options; font sizes can be previewed without
   reopening the chooser. Close the chooser explicitly; Back or tapping outside closes the menu.
-- Playback supports background/lock-screen controls, rewind 15 seconds, speed,
-  and a sleep timer. Timer remaining time is shown in whole minutes.
+- Playback supports background/lock-screen controls, rewind/forward 15 seconds,
+  speed, and a sleep timer (fixed minutes or end of current chapter). Minute
+  remaining time is shown in whole minutes.
 
 ## Folder Layout
 
@@ -111,13 +125,25 @@ Documentation-only cleanup does not require a new app version.
 
 ## Data And AI Maintenance
 
+- **Keep the app super lightweight and simple for older/low-tech users:**
+  - Do not add third-party runtime dependencies, background polling, alarms,
+    persistent network listeners, unnecessary wake locks, or database bloat
+    (such as FTS indexes in `bible.db`). Keep CPU, memory, battery, and APK size
+    minimal; omit or simplify any feature that adds heavy compute, power cost,
+    or UI complexity.
+  - Keep the top toolbar, player bar, and dialogs uncluttered with large touch
+    targets and plain everyday Vietnamese/English wording (no technical jargon).
+    Avoid hidden gestures that conflict with vertical scrolling or system Back.
 - Start with `git status`; preserve unrelated edits. Work in this checkout,
-  not an older staging copy. Run `tools/check_project.ps1` before committing.
-- Reader UI: `MainActivity.kt`; background playback: `AudioPlayerService.kt`;
-  loops: `PlaybackLoopStore.kt` and the two `PlaybackLoop*Dialog.kt` files.
+  not an older staging copy. Run `tools/verify.ps1` (or `tools/check_project.ps1`)
+  before committing.
+- Reader UI: `MainActivity.kt`, `ReaderPalette.kt`; background playback:
+  `AudioPlayerService.kt`, `SleepTimer.kt`; loops: `PlaybackLoopStore.kt` and
+  the two `PlaybackLoop*Dialog.kt` files; search/bookmarks/progress:
+  `BibleSearch.kt`, `ReaderDataStore.kt`, `BibleSearchDialog.kt`,
+  `VerseActionDialog.kt`, `BookmarksDialog.kt`.
 - Preserve paused state, sleep/focus handling, signing identity, and existing
   downloaded filenames. NIV and Vietnamese audio storage must remain separate.
-  Do not add polling, wake locks, or dependencies without a demonstrated need.
 - `app/src/main/assets/bible.db` is already complete. Do not rebuild or fetch
   Bible content during ordinary app builds. Authorized refresh tools, in order:
   `import_youversion_text.py`, `import_additional_versions.py`, `import_niv_audio.py`.
