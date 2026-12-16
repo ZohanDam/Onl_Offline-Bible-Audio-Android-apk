@@ -3,6 +3,8 @@ package com.zohan.nghekinhthanh1925
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -13,6 +15,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.text.Spannable
 import android.text.SpannableStringBuilder
 import android.text.TextUtils
@@ -20,6 +23,7 @@ import android.text.style.ForegroundColorSpan
 import android.text.style.RelativeSizeSpan
 import android.text.style.StyleSpan
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
@@ -89,6 +93,16 @@ class MainActivity : Activity() {
     private var readerScrollView: ScrollView? = null
     private var settingsPopup: PopupWindow? = null
     private var settingsPopupContent: LinearLayout? = null
+    private val selectedVerseNumbers = LinkedHashSet<String>()
+    private var currentChapterEntries: List<ParallelVerse> = emptyList()
+    private val verseViews = HashMap<String, TextView>()
+    private var verseSelectionBarView: LinearLayout? = null
+    private var verseSelectionSummaryView: TextView? = null
+    private val verseHighlightButtons = HashMap<VerseHighlight, Button>()
+    private var readingSegmentStartMs = 0L
+    private var lastInteractionMs = 0L
+    private var activeReadingBookCode: String? = null
+    private var wasAudioPlayingInReader = false
 
     private val colorBackground get() = palette.background
     private val colorSurface get() = palette.surface
@@ -148,6 +162,8 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         resumed = true
+        playback.setScreenVisible(true)
+        startReadingSegment()
         appUpdates.onResume()
         playback.checkSleepExpiry()
         playback.addListener(playbackListener)
@@ -159,12 +175,36 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
+        flushReadingSegment()
         resumed = false
+        playback.setScreenVisible(false)
         playback.removeListener(playbackListener)
         handler.removeCallbacks(playbackDisplayTick)
         handler.removeCallbacks(sleepDisplayTick)
         timerDialogRefresh?.let { handler.removeCallbacks(it) }
         super.onPause()
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (resumed && readingSegmentStartMs > 0L) {
+            val now = SystemClock.elapsedRealtime()
+            if (!playback.snapshot.isPlaying && now - lastInteractionMs > SILENT_IDLE_CAP_MS) {
+                flushReadingSegment(now, audioPlaying = false)
+                startReadingSegment(now)
+            } else {
+                lastInteractionMs = now
+            }
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onBackPressed() {
+        if (selectedVerseNumbers.isNotEmpty()) {
+            clearVerseSelection()
+            return
+        }
+        super.onBackPressed()
     }
 
     override fun onDestroy() {
@@ -178,6 +218,9 @@ class MainActivity : Activity() {
     }
 
     private fun renderReader() {
+        selectedVerseNumbers.clear()
+        verseViews.clear()
+        verseHighlightButtons.clear()
         preferences.edit().putInt(KEY_READER_ORDER, currentChapter.globalOrder).apply()
         val root = vertical().apply {
             setBackgroundColor(colorBackground)
@@ -207,6 +250,10 @@ class MainActivity : Activity() {
             0,
             1f
         ))
+        verseSelectionBarView = verseSelectionBar().apply {
+            visibility = View.GONE
+        }
+        root.addView(verseSelectionBarView, matchWrap())
         playerBarView = playerBar().apply {
             visibility = if (playerPanelVisible) View.VISIBLE else View.GONE
         }
@@ -252,7 +299,7 @@ class MainActivity : Activity() {
 
     private fun readerContent(): View {
         val content = vertical().apply {
-            setPadding(dp(22), dp(24), dp(22), dp(32))
+            setPadding(dp(16), dp(24), dp(16), dp(32))
         }
         content.addView(TextView(this).apply {
             text = readerBookName(currentChapter.bookCode)
@@ -301,6 +348,7 @@ class MainActivity : Activity() {
             emptyList()
         }
         val paired = BibleSearch.alignParallelVerses(verses, secondaryVerses)
+        currentChapterEntries = paired
         val chapterMarks = readerData.marksForChapter(currentChapter.bookCode, currentChapter.chapter)
         val requestedVerse = pendingScrollVerse
         pendingScrollVerse = null
@@ -315,30 +363,11 @@ class MainActivity : Activity() {
                 textSize = fontSize
                 setTextColor(colorText)
                 setLineSpacing(dp(6).toFloat(), 1.12f)
-                val highlight = mark?.highlight ?: VerseHighlight.NONE
-                if (highlight != VerseHighlight.NONE) {
-                    background = rounded(palette.highlightColor(highlight), null, 8)
-                    setPadding(dp(8), dp(6), dp(8), dp(6))
-                } else {
-                    setPadding(dp(2), dp(4), dp(2), dp(4))
-                }
-                setOnClickListener {
-                    VerseActionDialog(
-                        activity = this@MainActivity,
-                        palette = palette,
-                        bookName = readerBookName(currentChapter.bookCode),
-                        bookCode = currentChapter.bookCode,
-                        chapter = currentChapter.chapter,
-                        globalOrder = currentChapter.globalOrder,
-                        versionCode = selectedTextVersion,
-                        secondaryVersionCode = secondaryCode,
-                        verse = verse,
-                        secondaryText = entry.secondaryText,
-                        store = readerData,
-                        onChanged = { refreshReaderOptions() }
-                    ).show()
-                }
+                setPadding(dp(8), dp(5), dp(8), dp(5))
+                styleVerseView(this, verse.number, mark?.highlight ?: VerseHighlight.NONE)
+                setOnClickListener { toggleVerseSelection(verse.number) }
             }
+            verseViews[verse.number] = verseView
             if (requestedVerse != null && scrollTargetView == null &&
                 BibleSearch.matchesVerseNumber(verse.number, requestedVerse)
             ) {
@@ -436,6 +465,278 @@ class MainActivity : Activity() {
             )
         }
         return builder
+    }
+
+    private fun verseSelectionBar(): LinearLayout {
+        val bar = vertical().apply {
+            tag = "verseSelectionBar"
+            setBackgroundColor(colorSurface)
+            elevation = dp(8).toFloat()
+        }
+        bar.addView(View(this).apply { setBackgroundColor(colorBorder) }, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(1)
+        ))
+        val inner = vertical().apply {
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+        }
+        val topRow = horizontal().apply {
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        verseSelectionSummaryView = TextView(this).apply {
+            tag = "verseSelectionSummary"
+            textSize = 15f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(colorEmphasis)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        topRow.addView(verseSelectionSummaryView, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginEnd = dp(6)
+        })
+        fun compactAction(label: String, buttonTag: String, action: () -> Unit): Button = Button(this).apply {
+            text = label
+            tag = buttonTag
+            isAllCaps = false
+            textSize = 13f
+            minWidth = 0
+            minimumWidth = 0
+            minHeight = 0
+            minimumHeight = dp(40)
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(colorText)
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+            background = rounded(colorBackground, colorBorder, 8)
+            setOnClickListener { action() }
+        }
+        topRow.addView(compactAction(uiText("Sao chép", "Copy"), "verseCopy") { copySelectedVerses() },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(40)).apply { marginEnd = dp(6) })
+        topRow.addView(compactAction(uiText("Chia sẻ", "Share"), "verseShare") { shareSelectedVerses() },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(40)).apply { marginEnd = dp(6) })
+        topRow.addView(Button(this).apply {
+            text = "✕"
+            tag = "verseClearSelection"
+            contentDescription = uiText("Bỏ chọn", "Clear selection")
+            isAllCaps = false
+            textSize = 15f
+            minWidth = 0
+            minimumWidth = 0
+            minHeight = 0
+            minimumHeight = dp(40)
+            setPadding(0, 0, 0, 0)
+            setTextColor(colorMuted)
+            background = rounded(colorBackground, colorBorder, 8)
+            setOnClickListener { clearVerseSelection() }
+        }, LinearLayout.LayoutParams(dp(40), dp(40)))
+        inner.addView(topRow, matchWrap())
+
+        val colorRow = horizontal().apply {
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val colorChoices = listOf(
+            VerseHighlight.NONE to uiText("Không", "Clear"),
+            VerseHighlight.YELLOW to uiText("Vàng", "Yellow"),
+            VerseHighlight.GREEN to uiText("Xanh lá", "Green"),
+            VerseHighlight.BLUE to uiText("Xanh", "Blue")
+        )
+        colorChoices.forEachIndexed { index, (highlight, label) ->
+            val button = Button(this).apply {
+                text = label
+                tag = "verseHighlight:${highlight.name}"
+                isAllCaps = false
+                textSize = 13f
+                minWidth = 0
+                minimumWidth = 0
+                minHeight = 0
+                minimumHeight = dp(44)
+                setPadding(dp(4), dp(6), dp(4), dp(6))
+                setTextColor(colorText)
+                setOnClickListener { applyHighlightToSelection(highlight) }
+            }
+            verseHighlightButtons[highlight] = button
+            colorRow.addView(button, LinearLayout.LayoutParams(0, dp(44), 1f).apply {
+                if (index > 0) marginStart = dp(6)
+            })
+        }
+        inner.addView(colorRow, matchWrap().apply { topMargin = dp(8) })
+        bar.addView(inner, matchWrap())
+        return bar
+    }
+
+    private fun styleVerseView(view: TextView, verseNumber: String, highlight: VerseHighlight) {
+        val selected = verseNumber in selectedVerseNumbers
+        view.isSelected = selected
+        val fill = when {
+            highlight != VerseHighlight.NONE -> palette.highlightColor(highlight)
+            selected -> colorSelection
+            else -> Color.TRANSPARENT
+        }
+        view.background = when {
+            selected -> GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                setColor(fill)
+                cornerRadius = dp(8).toFloat()
+                setStroke(dp(2), colorAccent)
+            }
+            highlight != VerseHighlight.NONE -> rounded(fill, null, 8)
+            else -> null
+        }
+    }
+
+    private fun toggleVerseSelection(verseNumber: String) {
+        if (!selectedVerseNumbers.add(verseNumber)) {
+            selectedVerseNumbers.remove(verseNumber)
+        }
+        val highlight = readerData.markFor(currentChapter.bookCode, currentChapter.chapter, verseNumber)?.highlight
+            ?: VerseHighlight.NONE
+        verseViews[verseNumber]?.let { styleVerseView(it, verseNumber, highlight) }
+        updateVerseSelectionBar()
+    }
+
+    private fun clearVerseSelection() {
+        if (selectedVerseNumbers.isEmpty()) return
+        val previous = selectedVerseNumbers.toList()
+        selectedVerseNumbers.clear()
+        val chapterMarks = readerData.marksForChapter(currentChapter.bookCode, currentChapter.chapter)
+        previous.forEach { num ->
+            verseViews[num]?.let { styleVerseView(it, num, chapterMarks[num]?.highlight ?: VerseHighlight.NONE) }
+        }
+        updateVerseSelectionBar()
+    }
+
+    private fun selectedEntriesInOrder(): List<ParallelVerse> =
+        currentChapterEntries.filter { it.primary.number in selectedVerseNumbers }
+
+    private fun updateVerseSelectionBar() {
+        val bar = verseSelectionBarView ?: return
+        if (selectedVerseNumbers.isEmpty()) {
+            bar.visibility = View.GONE
+            return
+        }
+        val selected = selectedEntriesInOrder()
+        if (selected.isEmpty()) {
+            selectedVerseNumbers.clear()
+            bar.visibility = View.GONE
+            return
+        }
+        val range = BibleSearch.formatVerseRange(selected.map { it.primary.number })
+        verseSelectionSummaryView?.text = "${readerBookName(currentChapter.bookCode)} ${currentChapter.chapter}:$range"
+        val chapterMarks = readerData.marksForChapter(currentChapter.bookCode, currentChapter.chapter)
+        val commonHighlight = selected
+            .map { chapterMarks[it.primary.number]?.highlight ?: VerseHighlight.NONE }
+            .distinct()
+            .singleOrNull()
+        verseHighlightButtons.forEach { (highlight, button) ->
+            val active = commonHighlight == highlight
+            val fill = if (highlight == VerseHighlight.NONE) colorBackground else palette.highlightColor(highlight)
+            button.isSelected = active
+            button.setTypeface(button.typeface, if (active) Typeface.BOLD else Typeface.NORMAL)
+            button.background = GradientDrawable().apply {
+                cornerRadius = dp(10).toFloat()
+                setColor(fill)
+                setStroke(if (active) dp(2) else dp(1), if (active) colorAccent else colorBorder)
+            }
+        }
+        bar.visibility = View.VISIBLE
+    }
+
+    private fun applyHighlightToSelection(highlight: VerseHighlight) {
+        val selected = selectedEntriesInOrder()
+        if (selected.isEmpty()) return
+        readerData.setHighlights(
+            bookCode = currentChapter.bookCode,
+            chapter = currentChapter.chapter,
+            globalOrder = currentChapter.globalOrder,
+            verses = selected.map { it.primary.number to it.primary.text },
+            highlight = highlight
+        )
+        selectedVerseNumbers.clear()
+        selected.forEach { entry ->
+            verseViews[entry.primary.number]?.let { styleVerseView(it, entry.primary.number, highlight) }
+        }
+        updateVerseSelectionBar()
+    }
+
+    private fun copySelectedVerses() {
+        val selected = selectedEntriesInOrder()
+        if (selected.isEmpty()) return
+        val bookName = readerBookName(currentChapter.bookCode)
+        val range = BibleSearch.formatVerseRange(selected.map { it.primary.number })
+        val reference = "$bookName ${currentChapter.chapter}:$range"
+        val quote = BibleSearch.formatSelectionQuote(
+            bookName = bookName,
+            chapter = currentChapter.chapter,
+            versionCode = selectedTextVersion,
+            secondaryVersionCode = secondaryTextVersion,
+            entries = selected
+        )
+        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText(reference, quote))
+        toast(uiText("Đã sao chép $reference", "Copied $reference"))
+        clearVerseSelection()
+    }
+
+    private fun shareSelectedVerses() {
+        val selected = selectedEntriesInOrder()
+        if (selected.isEmpty()) return
+        val bookName = readerBookName(currentChapter.bookCode)
+        val range = BibleSearch.formatVerseRange(selected.map { it.primary.number })
+        val reference = "$bookName ${currentChapter.chapter}:$range"
+        val quote = BibleSearch.formatSelectionQuote(
+            bookName = bookName,
+            chapter = currentChapter.chapter,
+            versionCode = selectedTextVersion,
+            secondaryVersionCode = secondaryTextVersion,
+            entries = selected
+        )
+        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, reference)
+            putExtra(Intent.EXTRA_TEXT, quote)
+        }
+        startActivity(Intent.createChooser(shareIntent, uiText("Chia sẻ câu Kinh Thánh", "Share Bible verse")))
+        clearVerseSelection()
+    }
+
+    private fun startReadingSegment(nowElapsedMs: Long = SystemClock.elapsedRealtime()) {
+        readingSegmentStartMs = nowElapsedMs
+        lastInteractionMs = nowElapsedMs
+        activeReadingBookCode = currentChapter.bookCode
+        wasAudioPlayingInReader = playback.snapshot.isPlaying
+    }
+
+    private fun effectiveReadingEndMs(startMs: Long, nowElapsedMs: Long, audioPlaying: Boolean): Long {
+        val cappedEnd = if (audioPlaying) nowElapsedMs else minOf(nowElapsedMs, lastInteractionMs + SILENT_IDLE_CAP_MS)
+        return cappedEnd.coerceAtLeast(startMs)
+    }
+
+    private fun flushReadingSegment(
+        nowElapsedMs: Long = SystemClock.elapsedRealtime(),
+        audioPlaying: Boolean = playback.snapshot.isPlaying
+    ) {
+        val start = readingSegmentStartMs
+        val book = activeReadingBookCode
+        readingSegmentStartMs = 0L
+        activeReadingBookCode = null
+        if (start <= 0L || book.isNullOrBlank()) return
+        val end = effectiveReadingEndMs(start, nowElapsedMs, audioPlaying)
+        val elapsedSec = ((end - start) / 1_000L).coerceIn(0L, MAX_READ_CHUNK_SECONDS)
+        if (elapsedSec >= MIN_READ_SEGMENT_SECONDS) {
+            readerData.recordReadingSeconds(book, elapsedSec)
+        }
+    }
+
+    private fun checkpointReadingSegment(nowElapsedMs: Long = SystemClock.elapsedRealtime()) {
+        if (!resumed || readingSegmentStartMs <= 0L) return
+        val start = readingSegmentStartMs
+        val book = activeReadingBookCode ?: currentChapter.bookCode
+        val end = effectiveReadingEndMs(start, nowElapsedMs, playback.snapshot.isPlaying)
+        val elapsedSec = ((end - start) / 1_000L).coerceIn(0L, MAX_READ_CHUNK_SECONDS)
+        if (elapsedSec >= MIN_READ_SEGMENT_SECONDS) {
+            readerData.recordReadingSeconds(book, elapsedSec)
+            readingSegmentStartMs = nowElapsedMs
+            lastInteractionMs = nowElapsedMs
+            activeReadingBookCode = currentChapter.bookCode
+        }
     }
 
     private fun playerBar(): View {
@@ -591,6 +892,7 @@ class MainActivity : Activity() {
     }
 
     private fun showBookPicker() {
+        checkpointReadingSegment()
         var dialog: AlertDialog? = null
         val bookList = vertical().apply {
             setPadding(dp(8), dp(4), dp(8), dp(4))
@@ -613,12 +915,25 @@ class MainActivity : Activity() {
         }, matchWrap().apply { setMargins(dp(4), dp(4), dp(4), dp(8)) })
 
         val totalRead = readerData.readCount()
-        if (totalRead > 0) {
+        val totalSeconds = readerData.totalReadingSeconds()
+        val todaySeconds = readerData.todayReadingSeconds()
+        if (totalRead > 0 || totalSeconds > 0L) {
+            val summaryLines = buildList {
+                if (totalSeconds > 0L) {
+                    val todayText = ReaderDataStore.formatReadingDuration(this@MainActivity, todaySeconds)
+                    val totalText = ReaderDataStore.formatReadingDuration(this@MainActivity, totalSeconds)
+                    add(uiText("Hôm nay: $todayText  •  Tổng: $totalText", "Today: $todayText  •  Total: $totalText"))
+                }
+                if (totalRead > 0) {
+                    add(uiText(
+                        "Đã đọc/nghe: $totalRead / ${ReaderDataStore.TOTAL_CHAPTERS} chương",
+                        "Progress: $totalRead / ${ReaderDataStore.TOTAL_CHAPTERS} chapters"
+                    ))
+                }
+            }
             bookList.addView(TextView(this).apply {
-                text = uiText(
-                    "Đã đọc/nghe: $totalRead / ${ReaderDataStore.TOTAL_CHAPTERS} chương",
-                    "Progress: $totalRead / ${ReaderDataStore.TOTAL_CHAPTERS} chapters"
-                )
+                tag = "bookPickerSummary"
+                text = summaryLines.joinToString("\n")
                 textSize = 13f
                 setTextColor(colorMuted)
                 gravity = Gravity.CENTER
@@ -673,6 +988,7 @@ class MainActivity : Activity() {
             startOrders[book.code] = runningOrder
             runningOrder += book.chapterCount
         }
+        val bookSecondsMap = readerData.allBookReadingSeconds()
 
         fun addSection(title: String, sectionBooks: List<BibleBook>) {
             bookList.addView(TextView(this).apply {
@@ -690,7 +1006,14 @@ class MainActivity : Activity() {
             sectionBooks.forEach { book ->
                 val active = book.code == currentChapter.bookCode
                 val done = readerData.readCountInRange(startOrders[book.code] ?: 1, book.chapterCount)
-                val progressNote = if (done > 0) "$done/${book.chapterCount}" else null
+                val bookSecs = bookSecondsMap[book.code] ?: 0L
+                val timePart = if (bookSecs >= 60L) ReaderDataStore.formatReadingDuration(this, bookSecs) else null
+                val progressNote = when {
+                    done > 0 && timePart != null -> "$done/${book.chapterCount} • $timePart"
+                    done > 0 -> "$done/${book.chapterCount}"
+                    timePart != null -> timePart
+                    else -> null
+                }
                 bookList.addView(pickerChoice(book.name, active, trailingNote = progressNote) {
                     val chapter = chapters.firstOrNull { it.bookCode == book.code && it.chapter == 1 }
                         ?: return@pickerChoice
@@ -1020,14 +1343,31 @@ class MainActivity : Activity() {
             tag = "sleepEndOfChapter"
             text = uiText("Hết chương", "End of ch.")
             isAllCaps = false
-            textSize = 14f
+            textSize = 13f
             minWidth = 0
             minimumWidth = 0
+            setPadding(dp(4), 0, dp(4), 0)
             setOnClickListener { playback.setSleepMinutes(PlaybackSession.SLEEP_END_OF_CHAPTER) }
             grid.addView(this, GridLayout.LayoutParams().apply {
                 width = 0
                 height = dp(52)
-                columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 2, 2f)
+                columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f)
+                setMargins(dp(3), dp(3), dp(3), dp(3))
+            })
+        }
+        val endOfBookButton = Button(this).apply {
+            tag = "sleepEndOfBook"
+            text = uiText("Hết sách", "End of book")
+            isAllCaps = false
+            textSize = 13f
+            minWidth = 0
+            minimumWidth = 0
+            setPadding(dp(4), 0, dp(4), 0)
+            setOnClickListener { playback.setSleepMinutes(PlaybackSession.SLEEP_END_OF_BOOK) }
+            grid.addView(this, GridLayout.LayoutParams().apply {
+                width = 0
+                height = dp(52)
+                columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f)
                 setMargins(dp(3), dp(3), dp(3), dp(3))
             })
         }
@@ -1045,15 +1385,17 @@ class MainActivity : Activity() {
                 val sleep = playback.snapshot.sleep
                 val active = sleep.isActive()
                 val endOfChapter = sleep.endOfChapter
+                val endOfBook = sleep.endOfBook
+                val isBoundary = endOfChapter || endOfBook
                 status.text = when {
-                    endOfChapter -> uiText("Sẽ dừng khi", "Will stop at")
+                    isBoundary -> uiText("Sẽ dừng khi", "Will stop at")
                     active -> uiText("Còn lại", "Time remaining")
                     else -> uiText("Chọn thời gian", "Choose a duration")
                 }
                 countdown.text = if (active) sleep.countdown(this@MainActivity) else uiText("Hẹn giờ đã tắt", "Timer off")
-                countdown.textSize = if (active && !endOfChapter) 28f else 20f
+                countdown.textSize = if (active && !isBoundary) 28f else 20f
                 buttons.forEach { (minutes, button) ->
-                    val selected = active && !endOfChapter && sleep.minutes == minutes
+                    val selected = active && !isBoundary && sleep.minutes == minutes
                     button.isSelected = selected
                     button.setTextColor(colorText)
                     button.background = rounded(if (selected) colorSelection else colorBackground, colorBorder)
@@ -1061,9 +1403,12 @@ class MainActivity : Activity() {
                 endOfChapterButton.isSelected = endOfChapter
                 endOfChapterButton.setTextColor(colorText)
                 endOfChapterButton.background = rounded(if (endOfChapter) colorSelection else colorBackground, colorBorder)
+                endOfBookButton.isSelected = endOfBook
+                endOfBookButton.setTextColor(colorText)
+                endOfBookButton.background = rounded(if (endOfBook) colorSelection else colorBackground, colorBorder)
                 dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.isEnabled = active
                 updatePlayerBar()
-                if (active && !endOfChapter) handler.postDelayed(this, sleep.nextDisplayDelayMs())
+                if (active && !isBoundary) handler.postDelayed(this, sleep.nextDisplayDelayMs())
             }
         }
         timerDialogRefresh?.let { handler.removeCallbacks(it) }
@@ -1341,6 +1686,21 @@ class MainActivity : Activity() {
     }
 
     private fun applyPlaybackSnapshot(snapshot: PlaybackSnapshot) {
+        val now = SystemClock.elapsedRealtime()
+        val previouslyPlaying = wasAudioPlayingInReader
+        if (resumed && readingSegmentStartMs > 0L) {
+            if (!previouslyPlaying && snapshot.isPlaying) {
+                if (now - lastInteractionMs > SILENT_IDLE_CAP_MS) {
+                    flushReadingSegment(now, audioPlaying = false)
+                    startReadingSegment(now)
+                } else {
+                    lastInteractionMs = now
+                }
+            } else if (previouslyPlaying && !snapshot.isPlaying) {
+                lastInteractionMs = now
+            }
+            wasAudioPlayingInReader = snapshot.isPlaying
+        }
         val playingOrder = snapshot.currentOrder
         val audioVersion = snapshot.audioVersion
         if (playingOrder > 0 && (playingOrder != currentChapter.globalOrder || audioVersion != currentChapter.audioVersion)) {
@@ -1355,7 +1715,14 @@ class MainActivity : Activity() {
             }
             if (chapters.firstOrNull()?.audioVersion != audioVersion) chapters = repository.chapters(audioVersion)
             chapters.firstOrNull { it.globalOrder == playingOrder }?.let {
+                val bookChanged = it.bookCode != currentChapter.bookCode
+                if (bookChanged && resumed && readingSegmentStartMs > 0L) {
+                    flushReadingSegment(now, audioPlaying = previouslyPlaying || snapshot.isPlaying)
+                }
                 currentChapter = it
+                if (bookChanged && resumed) {
+                    startReadingSegment(now)
+                }
                 readerData.recordVisit(it.globalOrder, it.bookCode, it.chapter)
                 renderReader()
             }
@@ -1425,7 +1792,7 @@ class MainActivity : Activity() {
                 settingsPopup?.dismiss()
                 showSearchDialog()
             })
-            addView(settingsMenuItem("", uiText("Đánh dấu", "Bookmarks"), R.drawable.ic_bookmark) {
+            addView(settingsMenuItem("", uiText("Tô màu", "Highlights"), R.drawable.ic_bookmark) {
                 settingsPopup?.dismiss()
                 showBookmarksDialog()
             })
@@ -1498,6 +1865,7 @@ class MainActivity : Activity() {
     }
 
     private fun showBookmarksDialog() {
+        checkpointReadingSegment()
         BookmarksDialog(
             activity = this,
             palette = palette,
@@ -1512,6 +1880,7 @@ class MainActivity : Activity() {
 
     @Suppress("DEPRECATION")
     private fun launchExportBackup() {
+        checkpointReadingSegment()
         val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = "application/json"
@@ -2040,5 +2409,8 @@ class MainActivity : Activity() {
         private const val KEY_KEEP_SCREEN_ON = "keepScreenOn"
         private const val REQUEST_EXPORT_BACKUP = 1926
         private const val REQUEST_IMPORT_BACKUP = 1927
+        private const val SILENT_IDLE_CAP_MS = 5 * 60_000L
+        private const val MIN_READ_SEGMENT_SECONDS = 3L
+        private const val MAX_READ_CHUNK_SECONDS = 4 * 3600L
     }
 }

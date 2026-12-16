@@ -30,12 +30,16 @@ original private key. Versions 2.15 and later share the current signing identity
 - Search offline by keyword (including accent-insensitive Vietnamese) or jump
   directly to a passage (for example `Giăng 3:16`, `giang 3`, or `Ps 23`) from
   the Book picker or Settings.
-- Tap any verse to copy or share it with its reference, bookmark it, or apply a
-  soft highlight color. View saved verses and save/restore a backup file
-  (bookmarks, highlights, reading progress, and playback loops) from Settings.
-- Recent chapters and per-book reading/listening progress appear gently in the
-  Book picker. Chapters are marked finished automatically when audio completes,
-  or manually at the bottom of a chapter.
+- Tap one or more verses to select them in place and use the compact bottom bar
+  to apply or clear a soft highlight color (Yellow, Green, Blue) or copy/share
+  the selected passage with smart range citations. View highlighted verses,
+  reading time, and save/restore a backup file (highlights, reading time &
+  progress, and playback loops) from Settings > Highlights.
+- Recent chapters, total & today reading/listening time, and per-book progress
+  appear gently in the Book picker. Time tracking uses zero background timers
+  (screen-open timestamps capped at 5 minutes when silent and untouched, plus
+  screen-off audio listening time). Chapters are marked finished automatically
+  when audio completes, or manually at the bottom of a chapter.
 - Audio is streamed or downloaded inside the app, never bundled with the APK.
   Download a chapter, a book, or the whole Bible; downloads use up to 12 workers
   and include a Wi-Fi-only toggle.
@@ -52,15 +56,15 @@ original private key. Versions 2.15 and later share the current signing identity
 - Use the speaker icon to hide/show playback controls. Chapter navigation remains
   available. Changing chapters while paused does not start playback.
 - Settings includes font size (up to 30 pt), VN/EN interface language, Day /
-  Warm Paper (Sepia) / Night themes, search, bookmarks, named playback loops,
+  Warm Paper (Sepia) / Night themes, search, highlights, named playback loops,
   and an optional Keep screen on toggle (off by default). Save books or chapters
   in selection order; repeat the whole selection. Selecting outside the active
   loop turns looping off, but keeps saved loops. NIV and VIE1925 loops are separate.
 - Settings stays open when choosing options; font sizes can be previewed without
   reopening the chooser. Close the chooser explicitly; Back or tapping outside closes the menu.
 - Playback supports background/lock-screen controls, rewind/forward 15 seconds,
-  speed, and a sleep timer (fixed minutes or end of current chapter). Minute
-  remaining time is shown in whole minutes.
+  speed, and a sleep timer (fixed minutes, end of current chapter, or end of
+  current book). Minute remaining time is shown in whole minutes.
 
 ## Folder Layout
 
@@ -139,11 +143,11 @@ Documentation-only cleanup does not require a new app version.
   before committing.
 - Reader UI: `MainActivity.kt`, `ReaderPalette.kt`; playback & sleep session:
   `PlaybackSession.kt` (single owner of playback state, focus, loops,
-  checkpoints, and sleep timers; `MainActivity` subscribes without idle
-  polling) with `AudioPlayerService.kt` as the thin Android foreground/media
-  adapter; loops: `PlaybackLoopStore.kt` and the two `PlaybackLoop*Dialog.kt`
-  files; search/bookmarks/progress: `BibleSearch.kt`, `ReaderDataStore.kt`,
-  `BibleSearchDialog.kt`, `VerseActionDialog.kt`, `BookmarksDialog.kt`.
+  checkpoints, screen-off listening time, and sleep timers; `MainActivity`
+  subscribes without idle polling) with `AudioPlayerService.kt` as the thin
+  Android foreground/media adapter; loops: `PlaybackLoopStore.kt` and the two
+  `PlaybackLoop*Dialog.kt` files; search/highlights/reading time/progress:
+  `BibleSearch.kt`, `ReaderDataStore.kt`, `BibleSearchDialog.kt`, `BookmarksDialog.kt`.
 - Preserve paused state, sleep/focus handling, signing identity, and existing
   downloaded filenames. NIV and Vietnamese audio storage must remain separate.
 - `app/src/main/assets/bible.db` is already complete. Do not rebuild or fetch

@@ -283,7 +283,7 @@ class ReaderControlsTest {
             "Cỡ chữ",
             "Ngôn ngữ và giao diện",
             "Tìm kiếm",
-            "Đánh dấu",
+            "Tô màu",
             "Phát lặp",
             "Giữ sáng màn hình",
             "Kiểm tra cập nhật",
@@ -326,7 +326,7 @@ class ReaderControlsTest {
                     "Font",
                     "Language and appearance",
                     "Search",
-                    "Bookmarks",
+                    "Highlights",
                     "Loop playback",
                     "Keep screen on",
                     "Check for updates",
@@ -939,35 +939,106 @@ class ReaderControlsTest {
         assertFalse(views(root(activity)).filterIsInstance<TextView>().any { it.text.toString().contains("+ NIV") })
     }
 
-    @Test fun verseTapBookmarksHighlightsAndCopiesWithCitation() = withReader { activity ->
-        val verseView = views(root(activity)).single { it.tag == "verse:1" }
-        verseView.performClick()
-        val dialog = ShadowAlertDialog.getLatestAlertDialog()
-        tagged(dialog, "verseCopy").performClick()
+    @Test fun multiVerseTapHighlightsCopiesRangeAndClearsSelection() = withReader { activity ->
+        assertFalse(views(root(activity)).any { it.tag == "verseSelectionBar" })
+
+        // Select verses 1, 2, 3 in non-sequential tap order and copy range quote.
+        views(root(activity)).single { it.tag == "verse:3" }.performClick()
+        views(root(activity)).single { it.tag == "verse:1" }.performClick()
+        views(root(activity)).single { it.tag == "verse:2" }.performClick()
+        assertTrue(views(root(activity)).any { it.tag == "verseSelectionBar" })
+        val summary = views(root(activity)).single { it.tag == "verseSelectionSummary" } as TextView
+        assertTrue(summary.text.toString().endsWith("1:1-3"))
+
+        views(root(activity)).single { it.tag == "verseCopy" }.performClick()
         val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
         val copied = clipboard.primaryClip!!.getItemAt(0).text.toString()
-        assertTrue(copied.contains("1:1"))
+        assertTrue(copied.contains("1:1-3"))
         assertTrue(copied.contains("VIE1925"))
+        assertFalse("Copying must clear selection and hide bar",
+            views(root(activity)).any { it.tag == "verseSelectionBar" })
 
+        // Multi-verse highlight updates both verses in place without dialogs.
         views(root(activity)).single { it.tag == "verse:1" }.performClick()
-        tagged(ShadowAlertDialog.getLatestAlertDialog(), "verseBookmark").performClick()
-        assertTrue(ReaderDataStore(activity).markFor("GEN", 1, "1")!!.bookmarked)
-        assertTrue((views(root(activity)).single { it.tag == "verse:1" } as TextView).text.toString().startsWith("★ "))
-
-        views(root(activity)).single { it.tag == "verse:1" }.performClick()
-        tagged(ShadowAlertDialog.getLatestAlertDialog(), "verseHighlight:YELLOW").performClick()
-        assertEquals(VerseHighlight.YELLOW, ReaderDataStore(activity).markFor("GEN", 1, "1")!!.highlight)
+        views(root(activity)).single { it.tag == "verse:3" }.performClick()
+        views(root(activity)).single { it.tag == "verseHighlight:YELLOW" }.performClick()
+        val store = ReaderDataStore(activity)
+        assertEquals(VerseHighlight.YELLOW, store.markFor("GEN", 1, "1")!!.highlight)
+        assertEquals(VerseHighlight.YELLOW, store.markFor("GEN", 1, "3")!!.highlight)
+        assertNull(store.markFor("GEN", 1, "2"))
         assertNotNull(views(root(activity)).single { it.tag == "verse:1" }.background)
+        assertNotNull(views(root(activity)).single { it.tag == "verse:3" }.background)
+        assertFalse(views(root(activity)).any { it.tag == "verseSelectionBar" })
+
+        // Tapping the clear button dismisses selection without modifying highlights.
+        views(root(activity)).single { it.tag == "verse:2" }.performClick()
+        assertTrue(views(root(activity)).single { it.tag == "verse:2" }.isSelected)
+        views(root(activity)).single { it.tag == "verseClearSelection" }.performClick()
+        assertFalse(views(root(activity)).single { it.tag == "verse:2" }.isSelected)
+        assertFalse(views(root(activity)).any { it.tag == "verseSelectionBar" })
     }
 
-    @Test fun endOfChapterTimerButtonUpdatesPlayerAndDialogImmediately() = withReader { activity ->
+    @Test fun endOfChapterAndEndOfBookTimerButtonsUpdateUiWithoutIdlePolling() = withReader { activity ->
         control(activity, "Hẹn giờ tắt").performClick()
         val dialog = ShadowAlertDialog.getLatestAlertDialog()
         tagged(dialog, "sleepEndOfChapter").performClick()
         assertTrue(snap.sleep.endOfChapter)
+        assertFalse(snap.sleep.endOfBook)
         assertTrue(views(root(activity)).filterIsInstance<TextView>().any { it.text.toString() == "Hết ch." })
         assertTrue(tagged(dialog, "sleepEndOfChapter").isSelected)
+
+        tagged(dialog, "sleepEndOfBook").performClick()
+        assertTrue(snap.sleep.endOfBook)
+        assertFalse(snap.sleep.endOfChapter)
+        assertTrue(views(root(activity)).filterIsInstance<TextView>().any { it.text.toString() == "Hết sách" })
+        assertTrue(tagged(dialog, "sleepEndOfBook").isSelected)
+        assertFalse(tagged(dialog, "sleepEndOfChapter").isSelected)
         dialog.dismiss()
+
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(Duration.ZERO, shadowOf(Looper.getMainLooper()).nextScheduledTaskTime)
+    }
+
+    @Test fun readingTimeTracksScreenOpenCapsSilentIdleAndShowsInPickers() {
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        try {
+            val activity = controller.get()
+            // Read actively for 4 minutes (touch at 2 min keeps segment continuous).
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMinutes(2))
+            val touch = MotionEvent.obtain(0, 0, MotionEvent.ACTION_DOWN, 10f, 10f, 0)
+            try { activity.dispatchTouchEvent(touch) } finally { touch.recycle() }
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMinutes(2))
+            controller.pause()
+
+            val store = ReaderDataStore(activity)
+            assertEquals(240L, store.bookReadingSeconds("GEN"))
+            assertEquals(240L, store.todayReadingSeconds())
+
+            // Walk away silently for 20 minutes without touching screen — capped at 5 minutes (300s).
+            controller.resume()
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMinutes(20))
+            controller.pause()
+            assertEquals(540L, store.bookReadingSeconds("GEN"))
+            assertEquals(540L, store.totalReadingSeconds())
+
+            // Reopen and verify Book Picker and Highlights show reading time.
+            controller.resume()
+            control(activity, "Chọn sách").performClick()
+            val picker = ShadowAlertDialog.getLatestAlertDialog()
+            val summary = tagged(picker, "bookPickerSummary") as TextView
+            assertTrue(summary.text.toString().contains("9 ph"))
+            assertTrue(views(picker.window!!.decorView).filterIsInstance<TextView>().any { it.text.toString() == "9 ph" })
+            picker.dismiss()
+
+            val (_, rows) = menuRows(activity, "Cài đặt")
+            rows.single { it.contentDescription == "Tô màu" }.performClick()
+            val highlights = ShadowAlertDialog.getLatestAlertDialog()
+            val card = tagged(highlights, "readingTimeSummary")
+            assertTrue(views(card).filterIsInstance<TextView>().any { it.text.toString().contains("9 ph") })
+            highlights.dismiss()
+        } finally {
+            controller.pause().stop().destroy()
+        }
     }
 
     @Test fun pausedReaderHasZeroIdlePollingCallbacks() = withReader { _ ->

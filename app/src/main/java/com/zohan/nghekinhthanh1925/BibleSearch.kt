@@ -199,6 +199,61 @@ object BibleSearch {
         return target in parseVerseNumbers(verseNumber)
     }
 
+    fun formatVerseRange(verseNumbers: List<String>): String {
+        if (verseNumbers.isEmpty()) return ""
+        if (verseNumbers.size == 1) return verseNumbers.first()
+        val parsed = verseNumbers.map { it.toIntOrNull() }
+        if (parsed.any { it == null }) return verseNumbers.joinToString(", ")
+        val nums = parsed.filterNotNull().distinct().sorted()
+        val ranges = mutableListOf<String>()
+        var start = nums.first()
+        var prev = start
+        for (i in 1 until nums.size) {
+            val current = nums[i]
+            if (current == prev + 1) {
+                prev = current
+            } else {
+                ranges.add(if (start == prev) "$start" else "$start-$prev")
+                start = current
+                prev = current
+            }
+        }
+        ranges.add(if (start == prev) "$start" else "$start-$prev")
+        return ranges.joinToString(", ")
+    }
+
+    fun formatSelectionQuote(
+        bookName: String,
+        chapter: Int,
+        versionCode: String,
+        secondaryVersionCode: String?,
+        entries: List<ParallelVerse>
+    ): String {
+        if (entries.isEmpty()) return ""
+        val range = formatVerseRange(entries.map { it.primary.number })
+        val reference = "$bookName $chapter:$range"
+        if (entries.size == 1) {
+            val entry = entries.first()
+            return buildString {
+                append("\"${entry.primary.text}\"\n— $reference ($versionCode)")
+                if (!secondaryVersionCode.isNullOrBlank() && !entry.secondaryText.isNullOrBlank()) {
+                    append("\n\n\"${entry.secondaryText}\"\n— $reference ($secondaryVersionCode)")
+                }
+            }
+        }
+        return buildString {
+            entries.forEachIndexed { index, entry ->
+                append("${entry.primary.number}  ${entry.primary.text}")
+                if (!secondaryVersionCode.isNullOrBlank() && !entry.secondaryText.isNullOrBlank()) {
+                    append("\n${entry.secondaryText}")
+                }
+                if (index != entries.lastIndex) append("\n\n")
+            }
+            val versionTag = if (!secondaryVersionCode.isNullOrBlank()) "$versionCode / $secondaryVersionCode" else versionCode
+            append("\n— $reference ($versionTag)")
+        }
+    }
+
     private fun parseVerseNumbers(label: String): Set<Int> {
         val result = LinkedHashSet<Int>()
         label.split(',').forEach { part ->

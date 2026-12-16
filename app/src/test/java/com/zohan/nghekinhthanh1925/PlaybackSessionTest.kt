@@ -494,6 +494,84 @@ class PlaybackSessionTest {
         assertFalse(session.snapshot.sleep.isActive(host.nowMs))
     }
 
+    @Test fun endOfBookTimerContinuesWithinBookStopsAtBookEndAndClearsOnReboot() {
+        // Genesis has 50 chapters (orders 1..50); Exodus starts at order 51.
+        session.selectChapter(49, "VIE1925", autoPlay = true)
+        host.currentPlayer!!.completePrepare()
+        session.setSleepMinutes(PlaybackSession.SLEEP_END_OF_BOOK)
+        assertTrue(session.snapshot.sleep.endOfBook)
+        assertFalse(session.snapshot.sleep.endOfChapter)
+        assertEquals("Hết sách", session.snapshot.sleep.shortLabel(context, host.nowMs))
+
+        // Completing Genesis 49 continues into Genesis 50 with End-of-book still active.
+        host.currentPlayer!!.completePlayback()
+        assertEquals(50, session.snapshot.currentOrder)
+        assertTrue(session.snapshot.playWhenReady)
+        assertTrue(session.snapshot.sleep.endOfBook)
+        host.currentPlayer!!.completePrepare()
+
+        // Even with a same-book loop enabled, reaching Genesis 50 stops at end of book.
+        loops.save("VIE1925", PlaybackLoopSelection(true, listOf(49, 50)))
+        host.currentPlayer!!.completePlayback()
+        assertEquals(50, session.snapshot.currentOrder)
+        assertFalse(session.snapshot.isPlaying)
+        assertFalse(session.snapshot.playWhenReady)
+        assertFalse(session.snapshot.sleep.endOfBook)
+        assertTrue(readerData.isRead(50))
+
+        // Cross-book loop stops before jumping into another book.
+        loops.save("VIE1925", PlaybackLoopSelection(true, listOf(1, 51)))
+        session.selectChapter(1, "VIE1925", autoPlay = true)
+        host.currentPlayer!!.completePrepare()
+        session.setSleepMinutes(PlaybackSession.SLEEP_END_OF_BOOK)
+        host.currentPlayer!!.completePlayback()
+        assertEquals(1, session.snapshot.currentOrder)
+        assertFalse(session.snapshot.isPlaying)
+        assertFalse(session.snapshot.sleep.endOfBook)
+
+        // Reboot invalidates End-of-book sleep state.
+        session.setSleepMinutes(PlaybackSession.SLEEP_END_OF_BOOK)
+        host.boot = 789
+        session.restoreSleepState()
+        assertFalse(session.snapshot.sleep.endOfBook)
+        assertFalse(session.snapshot.sleep.isActive(host.nowMs))
+    }
+
+    @Test fun backgroundAudioTracksListeningTimeOnlyWhenScreenIsHidden() {
+        // While screen is visible, MainActivity owns reading time — PlaybackSession must not double-count.
+        session.setScreenVisible(true)
+        session.selectChapter(1, "VIE1925", autoPlay = true)
+        host.currentPlayer!!.completePrepare()
+        host.advanceMs(120_000L, session)
+        session.pause()
+        assertEquals(0L, readerData.totalReadingSeconds())
+
+        // With screen hidden, background audio listening accrues cleanly per book.
+        session.resume()
+        session.setScreenVisible(false)
+        host.advanceMs(120_000L, session)
+        session.pause()
+        assertEquals(120L, readerData.totalReadingSeconds())
+        assertEquals(120L, readerData.bookReadingSeconds("GEN"))
+
+        // Returning to foreground flushes accumulated background time immediately.
+        session.selectChapter(51, "VIE1925", autoPlay = true)
+        host.currentPlayer!!.completePrepare()
+        host.advanceMs(90_000L, session)
+        session.setScreenVisible(true)
+        assertEquals(90L, readerData.bookReadingSeconds("EXO"))
+        assertEquals(210L, readerData.totalReadingSeconds())
+
+        // Errors while screen is hidden flush cleanly and stop counting.
+        session.setScreenVisible(false)
+        host.advanceMs(30_000L, session)
+        host.currentPlayer!!.triggerError()
+        assertEquals(120L, readerData.bookReadingSeconds("EXO"))
+        host.advanceMs(600_000L, session)
+        session.setScreenVisible(true)
+        assertEquals(120L, readerData.bookReadingSeconds("EXO"))
+    }
+
     @Test fun audioFocusInterruptionsAndBecomingNoisyPreserveManualPauseIntent() {
         session.selectChapter(1, "VIE1925", autoPlay = true)
         host.currentPlayer!!.completePrepare()

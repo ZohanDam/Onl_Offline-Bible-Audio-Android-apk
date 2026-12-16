@@ -135,4 +135,89 @@ class ReaderFeaturesTest {
         }
         assertTrue("Unsupported schema must be rejected", rejected)
     }
+
+    @Test fun formatVerseRangeAndSelectionQuoteHandleSingleRangesAndBilingual() {
+        assertEquals("16", BibleSearch.formatVerseRange(listOf("16")))
+        assertEquals("16-18", BibleSearch.formatVerseRange(listOf("18", "16", "17")))
+        assertEquals("1-2, 5, 7-8", BibleSearch.formatVerseRange(listOf("1", "2", "5", "7", "8")))
+
+        val single = BibleSearch.formatSelectionQuote(
+            bookName = "Giăng",
+            chapter = 3,
+            versionCode = "VIE1925",
+            secondaryVersionCode = "NIV",
+            entries = listOf(ParallelVerse(BibleVerse("16", "Vì Đức Chúa Trời..."), "For God so loved..."))
+        )
+        assertTrue(single.contains("\"Vì Đức Chúa Trời...\"\n— Giăng 3:16 (VIE1925)"))
+        assertTrue(single.contains("\"For God so loved...\"\n— Giăng 3:16 (NIV)"))
+
+        val multi = BibleSearch.formatSelectionQuote(
+            bookName = "Giăng",
+            chapter = 3,
+            versionCode = "VIE1925",
+            secondaryVersionCode = null,
+            entries = listOf(
+                ParallelVerse(BibleVerse("16", "Câu 16"), null),
+                ParallelVerse(BibleVerse("17", "Câu 17"), null)
+            )
+        )
+        assertTrue(multi.contains("16  Câu 16"))
+        assertTrue(multi.contains("17  Câu 17"))
+        assertTrue(multi.endsWith("— Giăng 3:16-17 (VIE1925)"))
+    }
+
+    @Test fun batchHighlightsAndReadingTimePersistRollOverAndBackupRoundTrip() {
+        store.setHighlights(
+            bookCode = "GEN",
+            chapter = 1,
+            globalOrder = 1,
+            verses = listOf("1" to "Ban đầu", "2" to "Vả, đất", "3" to "Đức Chúa Trời phán"),
+            highlight = VerseHighlight.GREEN
+        )
+        assertEquals(3, store.marksForChapter("GEN", 1).size)
+        assertEquals(VerseHighlight.GREEN, store.markFor("GEN", 1, "2")!!.highlight)
+
+        // Clearing highlight removes unbookmarked entries atomically.
+        store.setHighlights("GEN", 1, 1, listOf("1" to "Ban đầu", "3" to "Đức Chúa Trời phán"), VerseHighlight.NONE)
+        assertEquals(1, store.marksForChapter("GEN", 1).size)
+        assertNotNull(store.markFor("GEN", 1, "2"))
+
+        // Reading time accumulates per book and rolls Today cleanly on date change.
+        store.recordReadingSeconds("GEN", 180L, todayKey = "2026-12-16")
+        store.recordReadingSeconds("PSA", 120L, todayKey = "2026-12-16")
+        assertEquals(300L, store.totalReadingSeconds())
+        assertEquals(300L, store.todayReadingSeconds("2026-12-16"))
+        assertEquals(0L, store.todayReadingSeconds("2026-12-17"))
+        store.recordReadingSeconds("GEN", 60L, todayKey = "2026-12-17")
+        assertEquals(360L, store.totalReadingSeconds())
+        assertEquals(60L, store.todayReadingSeconds("2026-12-17"))
+        assertEquals(240L, store.bookReadingSeconds("GEN"))
+        assertEquals(120L, store.bookReadingSeconds("PSA"))
+
+        // Duration formatting in VN and EN.
+        UiLanguage.set(context, false)
+        assertEquals("0 ph", ReaderDataStore.formatReadingDuration(context, 0L))
+        assertEquals("< 1 ph", ReaderDataStore.formatReadingDuration(context, 45L))
+        assertEquals("4 ph", ReaderDataStore.formatReadingDuration(context, 240L))
+        assertEquals("2g", ReaderDataStore.formatReadingDuration(context, 7200L))
+        assertEquals("1g 5p", ReaderDataStore.formatReadingDuration(context, 3900L))
+        UiLanguage.set(context, true)
+        assertEquals("0 min", ReaderDataStore.formatReadingDuration(context, 0L))
+        assertEquals("< 1 min", ReaderDataStore.formatReadingDuration(context, 45L))
+        assertEquals("1h 5m", ReaderDataStore.formatReadingDuration(context, 3900L))
+
+        // Backup/restore preserves reading time and stays backwards-compatible with v2.29/v2.30 backups.
+        val json = store.exportBackup(loops)
+        context.getSharedPreferences(ReaderDataStore.PREFERENCES, Context.MODE_PRIVATE).edit().clear().commit()
+        val restored = ReaderDataStore(context)
+        restored.importBackup(json, loops)
+        assertEquals(360L, restored.totalReadingSeconds())
+        assertEquals(240L, restored.bookReadingSeconds("GEN"))
+        assertEquals(120L, restored.bookReadingSeconds("PSA"))
+
+        // Legacy backup without reading-time keys still imports cleanly without wiping local time.
+        restored.importBackup("{\"schema\":1,\"marks\":[],\"readOrders\":[1]}", loops)
+        assertEquals(360L, restored.totalReadingSeconds())
+        assertTrue(restored.isRead(1))
+    }
 }

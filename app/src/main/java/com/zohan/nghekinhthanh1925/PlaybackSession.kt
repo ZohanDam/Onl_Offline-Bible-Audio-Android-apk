@@ -18,13 +18,14 @@ enum class AudioFocusChange {
 data class SleepTimerState(
     val deadlineElapsedMs: Long = 0L,
     val minutes: Int = 0,
-    val endOfChapter: Boolean = false
+    val endOfChapter: Boolean = false,
+    val endOfBook: Boolean = false
 ) {
     fun remainingMs(nowElapsedMs: Long = SystemClock.elapsedRealtime()): Long =
         if (deadlineElapsedMs > 0L) (deadlineElapsedMs - nowElapsedMs).coerceAtLeast(0L) else 0L
 
     fun isActive(nowElapsedMs: Long = SystemClock.elapsedRealtime()): Boolean =
-        endOfChapter || remainingMs(nowElapsedMs) > 0L
+        endOfChapter || endOfBook || remainingMs(nowElapsedMs) > 0L
 
     fun remainingMinutes(nowElapsedMs: Long = SystemClock.elapsedRealtime()): Long =
         (remainingMs(nowElapsedMs) + 59_999L) / 60_000L
@@ -35,12 +36,14 @@ data class SleepTimerState(
     }
 
     fun countdown(context: Context, nowElapsedMs: Long = SystemClock.elapsedRealtime()): String {
+        if (endOfBook) return UiLanguage.text(context, "Hết sách", "End of book")
         if (endOfChapter) return UiLanguage.text(context, "Hết chương", "End of ch.")
         val remaining = remainingMinutes(nowElapsedMs)
         return UiLanguage.text(context, "$remaining ph", "$remaining min")
     }
 
     fun shortLabel(context: Context, nowElapsedMs: Long = SystemClock.elapsedRealtime()): String {
+        if (endOfBook) return UiLanguage.text(context, "Hết sách", "End bk.")
         if (endOfChapter) return UiLanguage.text(context, "Hết ch.", "End ch.")
         return countdown(context, nowElapsedMs)
     }
@@ -126,6 +129,9 @@ class PlaybackSession(
     private var playbackGeneration = 0
     private var lastPositionSaveElapsedMs = 0L
     private var pendingStartFromBeginning = false
+    private var screenVisible = false
+    private var backgroundListenStartMs = 0L
+    private var backgroundListenBookCode: String? = null
 
     @Volatile
     var snapshot: PlaybackSnapshot = PlaybackSnapshot()
@@ -146,6 +152,17 @@ class PlaybackSession(
         listeners.remove(listener)
     }
 
+    fun setScreenVisible(visible: Boolean) {
+        if (screenVisible == visible) return
+        if (visible) {
+            flushBackgroundListenTime()
+            screenVisible = true
+        } else {
+            screenVisible = false
+            updateBackgroundListenTracker()
+        }
+    }
+
     fun attachHost(newHost: PlaybackHost) {
         host = newHost
         if (checkSleepExpiry()) {
@@ -162,6 +179,7 @@ class PlaybackSession(
 
     fun detachHost(leavingHost: PlaybackHost) {
         if (host !== leavingHost) return
+        flushBackgroundListenTime()
         savePlaybackPosition(force = true)
         leavingHost.cancelProgressTick()
         leavingHost.cancelSleepExpiry()
@@ -341,12 +359,19 @@ class PlaybackSession(
     }
 
     fun setSleepMinutes(minutes: Int) {
-        if (minutes == SLEEP_END_OF_CHAPTER) {
-            val sleep = SleepTimerState(deadlineElapsedMs = 0L, minutes = SLEEP_END_OF_CHAPTER, endOfChapter = true)
+        if (minutes == SLEEP_END_OF_CHAPTER || minutes == SLEEP_END_OF_BOOK) {
+            val isBook = minutes == SLEEP_END_OF_BOOK
+            val sleep = SleepTimerState(
+                deadlineElapsedMs = 0L,
+                minutes = minutes,
+                endOfChapter = !isBook,
+                endOfBook = isBook
+            )
             preferences.edit()
                 .remove(KEY_SLEEP_DEADLINE)
-                .putInt(KEY_SLEEP_MINUTES, SLEEP_END_OF_CHAPTER)
-                .putBoolean(KEY_SLEEP_END_OF_CHAPTER, true)
+                .putInt(KEY_SLEEP_MINUTES, minutes)
+                .putBoolean(KEY_SLEEP_END_OF_CHAPTER, !isBook)
+                .putBoolean(KEY_SLEEP_END_OF_BOOK, isBook)
                 .putInt(KEY_SLEEP_BOOT, currentBootCount())
                 .apply()
             host?.cancelSleepExpiry()
@@ -361,11 +386,12 @@ class PlaybackSession(
             return
         }
         val deadline = currentElapsedMs() + duration * 60_000L
-        val sleep = SleepTimerState(deadlineElapsedMs = deadline, minutes = duration, endOfChapter = false)
+        val sleep = SleepTimerState(deadlineElapsedMs = deadline, minutes = duration, endOfChapter = false, endOfBook = false)
         preferences.edit()
             .putLong(KEY_SLEEP_DEADLINE, deadline)
             .putInt(KEY_SLEEP_MINUTES, duration)
             .putBoolean(KEY_SLEEP_END_OF_CHAPTER, false)
+            .putBoolean(KEY_SLEEP_END_OF_BOOK, false)
             .putInt(KEY_SLEEP_BOOT, currentBootCount())
             .apply()
         snapshot = snapshot.copy(sleep = sleep)
@@ -385,19 +411,26 @@ class PlaybackSession(
     fun restoreSleepState() {
         val deadline = preferences.getLong(KEY_SLEEP_DEADLINE, 0L)
         val endOfChapter = preferences.getBoolean(KEY_SLEEP_END_OF_CHAPTER, false)
-        if ((deadline > 0L || endOfChapter) && preferences.getInt(KEY_SLEEP_BOOT, -1) != currentBootCount()) {
+        val endOfBook = preferences.getBoolean(KEY_SLEEP_END_OF_BOOK, false)
+        if ((deadline > 0L || endOfChapter || endOfBook) && preferences.getInt(KEY_SLEEP_BOOT, -1) != currentBootCount()) {
             clearSleepState()
             persistWasPlaying(false)
             notifyListeners()
             return
         }
-        val effectiveEndOfChapter = endOfChapter && deadline == 0L
-        val minutes = if (effectiveEndOfChapter) SLEEP_END_OF_CHAPTER else preferences.getInt(KEY_SLEEP_MINUTES, 0)
+        val effectiveEndOfBook = endOfBook && deadline == 0L
+        val effectiveEndOfChapter = !effectiveEndOfBook && endOfChapter && deadline == 0L
+        val minutes = when {
+            effectiveEndOfBook -> SLEEP_END_OF_BOOK
+            effectiveEndOfChapter -> SLEEP_END_OF_CHAPTER
+            else -> preferences.getInt(KEY_SLEEP_MINUTES, 0)
+        }
         snapshot = snapshot.copy(
             sleep = SleepTimerState(
                 deadlineElapsedMs = deadline,
                 minutes = minutes,
-                endOfChapter = effectiveEndOfChapter
+                endOfChapter = effectiveEndOfChapter,
+                endOfBook = effectiveEndOfBook
             )
         )
         notifyListeners()
@@ -478,6 +511,7 @@ class PlaybackSession(
     ) {
         ensureChaptersLoaded(audioVersion)
         val chapter = chapters.firstOrNull { it.globalOrder == order } ?: return
+        flushBackgroundListenTime()
         playbackGeneration += 1
         host?.cancelProgressTick()
         savePlaybackPosition(force = true)
@@ -568,8 +602,16 @@ class PlaybackSession(
 
             override fun onCompletion(player: PlaybackPlayer) {
                 if (generation != playbackGeneration || activePlayer !== player || !snapshot.playWhenReady) return
+                flushBackgroundListenTime()
                 readerData.markRead(chapter.globalOrder, true)
-                if (snapshot.sleep.endOfChapter) {
+                val next = loops.load(chapter.audioVersion).relativeOrder(chapter.globalOrder, 1)
+                    ?: chapters.firstOrNull { it.globalOrder == chapter.globalOrder + 1 }?.globalOrder
+                val nextChapter = next?.let { target -> chapters.firstOrNull { it.globalOrder == target } }
+                val nextSequential = chapters.firstOrNull { it.globalOrder == chapter.globalOrder + 1 }
+                val isLastChapterOfBook = nextSequential == null || nextSequential.bookCode != chapter.bookCode
+                val stopForBook = snapshot.sleep.endOfBook &&
+                    (isLastChapterOfBook || nextChapter == null || nextChapter.bookCode != chapter.bookCode)
+                if (snapshot.sleep.endOfChapter || stopForBook) {
                     clearSleepState()
                     pause()
                     seekTo(0)
@@ -577,8 +619,6 @@ class PlaybackSession(
                     currentHost.showMessage("Đã hết giờ nghe.", "Sleep timer finished.")
                     return
                 }
-                val next = loops.load(chapter.audioVersion).relativeOrder(chapter.globalOrder, 1)
-                    ?: chapters.firstOrNull { it.globalOrder == chapter.globalOrder + 1 }?.globalOrder
                 if (next == null) {
                     pause()
                     seekTo(0)
@@ -602,6 +642,7 @@ class PlaybackSession(
     }
 
     private fun handlePlaybackError(chapter: BibleChapter) {
+        flushBackgroundListenTime()
         snapshot = snapshot.copy(
             playWhenReady = false,
             isPlaying = false,
@@ -677,7 +718,36 @@ class PlaybackSession(
             durationMs = duration
         )
         persistWasPlaying(snapshot.playWhenReady)
+        updateBackgroundListenTracker()
         publish(syncSession = syncSession, updateNotification = updateNotification)
+    }
+
+    private fun updateBackgroundListenTracker() {
+        val currentBook = snapshot.chapter?.bookCode
+        if (!screenVisible && snapshot.isPlaying && !snapshot.buffering && currentBook != null) {
+            if (backgroundListenStartMs == 0L) {
+                backgroundListenStartMs = currentElapsedMs()
+                backgroundListenBookCode = currentBook
+            } else if (backgroundListenBookCode != currentBook) {
+                flushBackgroundListenTime()
+                backgroundListenStartMs = currentElapsedMs()
+                backgroundListenBookCode = currentBook
+            }
+        } else {
+            flushBackgroundListenTime()
+        }
+    }
+
+    private fun flushBackgroundListenTime() {
+        val start = backgroundListenStartMs
+        val book = backgroundListenBookCode
+        backgroundListenStartMs = 0L
+        backgroundListenBookCode = null
+        if (start <= 0L || book.isNullOrBlank()) return
+        val elapsedSec = ((currentElapsedMs() - start) / 1_000L).coerceIn(0L, MAX_LISTEN_CHUNK_SECONDS)
+        if (elapsedSec >= MIN_TRACKED_SECONDS) {
+            readerData.recordReadingSeconds(book, elapsedSec)
+        }
     }
 
     private fun publish(syncSession: Boolean, updateNotification: Boolean) {
@@ -713,6 +783,7 @@ class PlaybackSession(
             .remove(KEY_SLEEP_DEADLINE)
             .remove(KEY_SLEEP_MINUTES)
             .remove(KEY_SLEEP_END_OF_CHAPTER)
+            .remove(KEY_SLEEP_END_OF_BOOK)
             .remove(KEY_SLEEP_BOOT)
             .apply()
     }
@@ -744,6 +815,7 @@ class PlaybackSession(
 
     companion object {
         const val SLEEP_END_OF_CHAPTER = -1
+        const val SLEEP_END_OF_BOOK = -2
         const val STATE_PREFERENCES = "state"
         const val KEY_LAST_ORDER = "lastOrder"
         const val KEY_AUDIO_VERSION = "audioVersion"
@@ -752,8 +824,11 @@ class PlaybackSession(
         private const val KEY_SLEEP_DEADLINE = "sleepDeadlineElapsed"
         private const val KEY_SLEEP_MINUTES = "sleepMinutes"
         private const val KEY_SLEEP_END_OF_CHAPTER = "sleepEndOfChapter"
+        private const val KEY_SLEEP_END_OF_BOOK = "sleepEndOfBook"
         private const val KEY_SLEEP_BOOT = "sleepBoot"
         private const val MAX_SLEEP_MINUTES = 480
+        private const val MIN_TRACKED_SECONDS = 3L
+        private const val MAX_LISTEN_CHUNK_SECONDS = 4 * 3600L
         private const val SKIP_STEP_MS = 15_000
         private const val PREVIOUS_RESTART_THRESHOLD_MS = 5_000
         private const val PROGRESS_INTERVAL_MS = 5_000L

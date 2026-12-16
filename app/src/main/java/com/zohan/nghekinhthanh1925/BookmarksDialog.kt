@@ -34,24 +34,47 @@ class BookmarksDialog(
             content.removeAllViews()
             val marks = store.allMarks()
             val readTotal = store.readCount()
-            if (readTotal > 0) {
-                content.addView(TextView(activity).apply {
-                    text = ui(
-                        "Tiến độ: đã đọc/nghe $readTotal / ${ReaderDataStore.TOTAL_CHAPTERS} chương",
-                        "Progress: $readTotal / ${ReaderDataStore.TOTAL_CHAPTERS} chapters finished"
-                    )
-                    textSize = 14f
-                    setTypeface(typeface, Typeface.BOLD)
-                    setTextColor(palette.muted)
-                    setPadding(dp(4), dp(4), dp(4), dp(12))
-                }, matchWrap())
+            val totalSeconds = store.totalReadingSeconds()
+            val todaySeconds = store.todayReadingSeconds()
+            if (totalSeconds > 0L || readTotal > 0) {
+                val summaryCard = LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    tag = "readingTimeSummary"
+                    setPadding(dp(12), dp(10), dp(12), dp(10))
+                    background = rounded(palette.background, palette.border, 10)
+                }
+                if (totalSeconds > 0L) {
+                    val todayText = ReaderDataStore.formatReadingDuration(activity, todaySeconds)
+                    val totalText = ReaderDataStore.formatReadingDuration(activity, totalSeconds)
+                    summaryCard.addView(TextView(activity).apply {
+                        text = ui(
+                            "Thời gian đọc: Hôm nay $todayText  •  Tổng $totalText",
+                            "Reading time: Today $todayText  •  Total $totalText"
+                        )
+                        textSize = 14f
+                        setTypeface(typeface, Typeface.BOLD)
+                        setTextColor(palette.text)
+                    }, matchWrap())
+                }
+                if (readTotal > 0) {
+                    summaryCard.addView(TextView(activity).apply {
+                        text = ui(
+                            "Tiến độ: đã đọc/nghe $readTotal / ${ReaderDataStore.TOTAL_CHAPTERS} chương",
+                            "Progress: $readTotal / ${ReaderDataStore.TOTAL_CHAPTERS} chapters finished"
+                        )
+                        textSize = 13f
+                        setTextColor(palette.muted)
+                        if (totalSeconds > 0L) setPadding(0, dp(4), 0, 0)
+                    }, matchWrap())
+                }
+                content.addView(summaryCard, matchWrap().apply { bottomMargin = dp(12) })
             }
 
             if (marks.isEmpty()) {
                 content.addView(TextView(activity).apply {
                     text = ui(
-                        "Chưa có câu nào được lưu.\nChạm vào một câu khi đọc Kinh Thánh để đánh dấu hoặc tô màu.",
-                        "No saved verses yet.\nTap any verse while reading to bookmark or highlight it."
+                        "Chưa có câu nào được tô màu.\nChạm vào một hoặc nhiều câu khi đọc Kinh Thánh để tô màu, sao chép hoặc chia sẻ.",
+                        "No highlighted verses yet.\nTap one or more verses while reading to highlight, copy, or share."
                     )
                     textSize = 15f
                     setTextColor(palette.muted)
@@ -127,8 +150,8 @@ class BookmarksDialog(
             }, matchWrap())
             content.addView(TextView(activity).apply {
                 text = ui(
-                    "Lưu đánh dấu, tô màu, tiến độ đọc và danh sách phát lặp.",
-                    "Saves bookmarks, highlights, reading progress, and playback loops."
+                    "Lưu câu đã tô màu, thời gian & tiến độ đọc, và danh sách phát lặp.",
+                    "Saves highlights, reading time & progress, and playback loops."
                 )
                 textSize = 13f
                 setTextColor(palette.muted)
@@ -151,7 +174,7 @@ class BookmarksDialog(
 
         rebuild()
         dialog = AlertDialog.Builder(activity)
-            .setTitle(ui("Đánh dấu & Tô màu", "Bookmarks & Highlights"))
+            .setTitle(ui("Câu đã tô màu", "Highlights"))
             .setView(ScrollView(activity).apply { addView(content) })
             .setNegativeButton(ui("Đóng", "Close"), null)
             .create()
