@@ -472,7 +472,7 @@ class PlaybackSessionTest {
         assertEquals(1, session.snapshot.currentOrder)
     }
 
-    @Test fun endOfChapterTimerStopsLoopMarksChapterReadAndClearsOnReboot() {
+    @Test fun endOfChapterTimerStopsLoopAndClearsOnReboot() {
         loops.save("VIE1925", PlaybackLoopSelection(true, listOf(1, 2)))
         session.selectChapter(1, "VIE1925", autoPlay = true)
         host.currentPlayer!!.completePrepare()
@@ -485,7 +485,6 @@ class PlaybackSessionTest {
         assertFalse(session.snapshot.isPlaying)
         assertFalse(session.snapshot.playWhenReady)
         assertFalse(session.snapshot.sleep.endOfChapter)
-        assertTrue(readerData.isRead(1))
 
         session.setSleepMinutes(PlaybackSession.SLEEP_END_OF_CHAPTER)
         host.boot = 456
@@ -517,7 +516,6 @@ class PlaybackSessionTest {
         assertFalse(session.snapshot.isPlaying)
         assertFalse(session.snapshot.playWhenReady)
         assertFalse(session.snapshot.sleep.endOfBook)
-        assertTrue(readerData.isRead(50))
 
         // Cross-book loop stops before jumping into another book.
         loops.save("VIE1925", PlaybackLoopSelection(true, listOf(1, 51)))

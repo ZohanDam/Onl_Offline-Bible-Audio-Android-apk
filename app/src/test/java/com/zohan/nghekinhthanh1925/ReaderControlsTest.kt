@@ -147,7 +147,8 @@ class ReaderControlsTest {
     @Test fun selectedBookIsDistinctInDarkMode() = selectedBook("dark")
 
     @Test fun hiddenPlayerKeepsSmallArrowsAndPausedNavigation() = withReader { activity ->
-        control(activity, "Ẩn bảng điều khiển").performClick()
+        assertFalse(control(activity, "Chương trước").isEnabled)
+        control(activity, "Thu gọn bảng điều khiển").performClick()
         assertFalse(views(root(activity)).any { it.contentDescription == "Phát hoặc tạm dừng" })
         assertChapterIcons(activity)
         assertFalse(control(activity, "Chương trước").isEnabled)
@@ -162,7 +163,7 @@ class ReaderControlsTest {
         control(activity, "Chương trước").performClick()
         assertEquals(1, snap.currentOrder)
         assertFalse(snap.playWhenReady)
-        control(activity, "Hiện bảng điều khiển").performClick()
+        control(activity, "Mở rộng bảng điều khiển").performClick()
         assertEquals(1, views(root(activity)).count { it.contentDescription == "Chương sau" })
         assertNotNull(control(activity, "Phát hoặc tạm dừng"))
     }
@@ -170,19 +171,19 @@ class ReaderControlsTest {
     @Test fun hiddenPlayerNavigationContinuesOnlyExistingPlayback() {
         seedPlayback(order = 2, positionMs = 25_000, playing = true)
         withReader { activity ->
-            control(activity, "Ẩn bảng điều khiển").performClick()
+            control(activity, "Thu gọn bảng điều khiển").performClick()
             control(activity, "Chương sau").performClick()
             assertEquals(3, snap.currentOrder)
             assertEquals(0, snap.positionMs)
             assertTrue(snap.playWhenReady)
-            assertNotNull(control(activity, "Hiện bảng điều khiển"))
+            assertNotNull(control(activity, "Mở rộng bảng điều khiển"))
         }
     }
 
     @Test fun savedHiddenPlayerRestoresNavigationAndRespectsLastChapter() {
         preferences.edit().putBoolean("playerPanelVisible", false).putInt("lastOrder", 1189).commit()
         withReader { activity ->
-            assertNotNull(control(activity, "Hiện bảng điều khiển"))
+            assertNotNull(control(activity, "Mở rộng bảng điều khiển"))
             assertFalse(control(activity, "Chương sau").isEnabled)
             assertTrue(control(activity, "Chương trước").isEnabled)
             control(activity, "Chương sau").performClick()
@@ -213,7 +214,7 @@ class ReaderControlsTest {
             assertFalse(snap.playWhenReady)
             val chapter = (control(activity, "Chọn chương") as TextView).text
             assertTrue(views(root(activity)).filterIsInstance<TextView>().any { it.text.toString() == "Chapter $chapter" })
-            assertNotNull(control(activity, "Hiện bảng điều khiển"))
+            assertNotNull(control(activity, "Mở rộng bảng điều khiển"))
             control(activity, "Chọn bản dịch").performClick()
             val reopened = ShadowAlertDialog.getLatestAlertDialog()
             assertEquals("NIV, đang chọn", views(reopened.window!!.decorView)
@@ -248,7 +249,7 @@ class ReaderControlsTest {
 
     @Test fun bothPlayerStatesHaveLargerChapterIcons() = withReader { activity ->
         assertChapterIcons(activity)
-        control(activity, "Ẩn bảng điều khiển").performClick()
+        control(activity, "Thu gọn bảng điều khiển").performClick()
         assertChapterIcons(activity)
     }
 
@@ -257,13 +258,13 @@ class ReaderControlsTest {
         withReader { activity ->
             control(activity, "Thu gọn bảng điều khiển").performClick()
             assertFalse(views(root(activity)).any { it.contentDescription == "Phát hoặc tạm dừng" })
-            assertNotNull(control(activity, "Hiện bảng điều khiển"))
+            assertNotNull(control(activity, "Mở rộng bảng điều khiển"))
             assertChapterIcons(activity)
             assertTrue(snap.isPlaying)
             assertTrue(snap.playWhenReady)
             assertEquals(5_000, snap.positionMs)
             assertFalse(preferences.getBoolean("playerPanelVisible", true))
-            control(activity, "Hiện bảng điều khiển").performClick()
+            control(activity, "Mở rộng bảng điều khiển").performClick()
             assertNotNull(control(activity, "Thu gọn bảng điều khiển"))
         }
     }
@@ -282,10 +283,10 @@ class ReaderControlsTest {
         val labels = listOf(
             "Cỡ chữ",
             "Ngôn ngữ và giao diện",
+            "Giữ sáng màn hình",
             "Tìm kiếm",
             "Tô màu",
             "Phát lặp",
-            "Giữ sáng màn hình",
             "Kiểm tra cập nhật",
             "Giới thiệu"
         )
@@ -325,10 +326,10 @@ class ReaderControlsTest {
                 listOf(
                     "Font",
                     "Language and appearance",
+                    "Keep screen on",
                     "Search",
                     "Highlights",
                     "Loop playback",
-                    "Keep screen on",
                     "Check for updates",
                     "About"
                 ),
@@ -610,7 +611,10 @@ class ReaderControlsTest {
         editor.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick()
         assertEquals(3, snap.currentOrder)
         assertTrue(popup.isShowing)
-        assertTrue((popup.contentView as LinearLayout).getChildAt(loopIndex).isSelected)
+        val refreshedLoopRow = (popup.contentView as LinearLayout)
+            .let { container -> (0 until container.childCount).map { container.getChildAt(it) } }
+            .single { it.contentDescription == "Phát lặp" }
+        assertTrue(refreshedLoopRow.isSelected)
         manager.dismiss()
         assertTrue(popup.isShowing)
         assertFalse(snap.playWhenReady)
@@ -939,24 +943,32 @@ class ReaderControlsTest {
         assertFalse(views(root(activity)).filterIsInstance<TextView>().any { it.text.toString().contains("+ NIV") })
     }
 
-    @Test fun multiVerseTapHighlightsCopiesRangeAndClearsSelection() = withReader { activity ->
+    @Test fun multiVerseTapHighlightsCopiesRangeSwapsPlayerBarAndClearsSelection() = withReader { activity ->
         assertFalse(views(root(activity)).any { it.tag == "verseSelectionBar" })
+        assertTrue(views(root(activity)).any { it.contentDescription == "Phát hoặc tạm dừng" })
 
-        // Select verses 1, 2, 3 in non-sequential tap order and copy range quote.
+        // Select verses 1, 2, 3 in non-sequential tap order: selection bar swaps into player bar slot.
         views(root(activity)).single { it.tag == "verse:3" }.performClick()
         views(root(activity)).single { it.tag == "verse:1" }.performClick()
         views(root(activity)).single { it.tag == "verse:2" }.performClick()
         assertTrue(views(root(activity)).any { it.tag == "verseSelectionBar" })
+        assertFalse("Player bar must swap out while selecting verses",
+            views(root(activity)).any { it.contentDescription == "Phát hoặc tạm dừng" })
         val summary = views(root(activity)).single { it.tag == "verseSelectionSummary" } as TextView
         assertTrue(summary.text.toString().endsWith("1:1-3"))
+
+        // Color swatches are wordless (no color names rendered inside the dot views).
+        val yellowSwatch = views(root(activity)).single { it.tag == "verseHighlight:YELLOW" }
+        assertEquals("", ((yellowSwatch as ViewGroup).getChildAt(0) as TextView).text.toString())
 
         views(root(activity)).single { it.tag == "verseCopy" }.performClick()
         val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
         val copied = clipboard.primaryClip!!.getItemAt(0).text.toString()
         assertTrue(copied.contains("1:1-3"))
         assertTrue(copied.contains("VIE1925"))
-        assertFalse("Copying must clear selection and hide bar",
+        assertFalse("Copying must clear selection and restore player bar",
             views(root(activity)).any { it.tag == "verseSelectionBar" })
+        assertTrue(views(root(activity)).any { it.contentDescription == "Phát hoặc tạm dừng" })
 
         // Multi-verse highlight updates both verses in place without dialogs.
         views(root(activity)).single { it.tag == "verse:1" }.performClick()
@@ -970,12 +982,21 @@ class ReaderControlsTest {
         assertNotNull(views(root(activity)).single { it.tag == "verse:3" }.background)
         assertFalse(views(root(activity)).any { it.tag == "verseSelectionBar" })
 
-        // Tapping the clear button dismisses selection without modifying highlights.
+        // Re-selecting a yellow verse shows checkmark on active swatch; clear swatch removes highlight.
+        views(root(activity)).single { it.tag == "verse:1" }.performClick()
+        val activeYellow = views(root(activity)).single { it.tag == "verseHighlight:YELLOW" } as ViewGroup
+        assertTrue(activeYellow.isSelected)
+        assertEquals("✓", (activeYellow.getChildAt(0) as TextView).text.toString())
+        views(root(activity)).single { it.tag == "verseHighlight:NONE" }.performClick()
+        assertNull(store.markFor("GEN", 1, "1"))
+
+        // Tapping the clear-selection button dismisses selection without modifying highlights.
         views(root(activity)).single { it.tag == "verse:2" }.performClick()
         assertTrue(views(root(activity)).single { it.tag == "verse:2" }.isSelected)
         views(root(activity)).single { it.tag == "verseClearSelection" }.performClick()
         assertFalse(views(root(activity)).single { it.tag == "verse:2" }.isSelected)
         assertFalse(views(root(activity)).any { it.tag == "verseSelectionBar" })
+        assertTrue(views(root(activity)).any { it.contentDescription == "Phát hoặc tạm dừng" })
     }
 
     @Test fun endOfChapterAndEndOfBookTimerButtonsUpdateUiWithoutIdlePolling() = withReader { activity ->
@@ -999,7 +1020,7 @@ class ReaderControlsTest {
         assertEquals(Duration.ZERO, shadowOf(Looper.getMainLooper()).nextScheduledTaskTime)
     }
 
-    @Test fun readingTimeTracksScreenOpenCapsSilentIdleAndShowsInPickers() {
+    @Test fun readingTimeTracksScreenOpenCapsSilentIdleAndLivesQuietlyInAbout() {
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
         try {
             val activity = controller.get()
@@ -1021,21 +1042,37 @@ class ReaderControlsTest {
             assertEquals(540L, store.bookReadingSeconds("GEN"))
             assertEquals(540L, store.totalReadingSeconds())
 
-            // Reopen and verify Book Picker and Highlights show reading time.
+            // Reopen: Book Picker and Highlights stay uncluttered (no reading time displayed there).
             controller.resume()
             control(activity, "Chọn sách").performClick()
             val picker = ShadowAlertDialog.getLatestAlertDialog()
-            val summary = tagged(picker, "bookPickerSummary") as TextView
-            assertTrue(summary.text.toString().contains("9 ph"))
-            assertTrue(views(picker.window!!.decorView).filterIsInstance<TextView>().any { it.text.toString() == "9 ph" })
+            assertFalse(views(picker.window!!.decorView).any { it.tag == "bookPickerSummary" })
             picker.dismiss()
 
-            val (_, rows) = menuRows(activity, "Cài đặt")
+            // Highlights has a clean Backup button and no reading-time card clutter.
+            val (popup, rows) = menuRows(activity, "Cài đặt")
             rows.single { it.contentDescription == "Tô màu" }.performClick()
             val highlights = ShadowAlertDialog.getLatestAlertDialog()
-            val card = tagged(highlights, "readingTimeSummary")
+            assertFalse(views(highlights.window!!.decorView).any { it.tag == "readingTimeSummary" })
+            highlights.getButton(android.app.AlertDialog.BUTTON_NEUTRAL).performClick()
+            shadowOf(Looper.getMainLooper()).idle()
+            val backupDialog = ShadowAlertDialog.getLatestAlertDialog()
+            assertNotNull(tagged(backupDialog, "backupExport"))
+            assertNotNull(tagged(backupDialog, "backupImport"))
+            backupDialog.dismiss()
+
+            // Reading time lives quietly under Settings > About > Reading time.
+            assertFalse(popup.isShowing)
+            val (_, refreshedRows) = menuRows(activity, "Cài đặt")
+            refreshedRows.last().performClick()
+            val about = ShadowAlertDialog.getLatestAlertDialog()
+            about.getButton(android.app.AlertDialog.BUTTON_NEUTRAL).performClick()
+            shadowOf(Looper.getMainLooper()).idle()
+            val stats = ShadowAlertDialog.getLatestAlertDialog()
+            val card = tagged(stats, "readingTimeSummary")
             assertTrue(views(card).filterIsInstance<TextView>().any { it.text.toString().contains("9 ph") })
-            highlights.dismiss()
+            assertEquals("9 ph", (tagged(stats, "bookReadingTime:GEN") as TextView).text.toString())
+            stats.dismiss()
         } finally {
             controller.pause().stop().destroy()
         }
@@ -1046,9 +1083,8 @@ class ReaderControlsTest {
         assertEquals(Duration.ZERO, shadowOf(Looper.getMainLooper()).nextScheduledTaskTime)
     }
 
-    @Test fun bookPickerShowsSearchRecentChaptersAndProgress() = withReader { activity ->
-        views(root(activity)).single { it.tag == "chapterReadToggle" }.performClick()
-        assertTrue(ReaderDataStore(activity).isRead(1))
+    @Test fun bookPickerShowsSearchRecentChaptersAndTestamentJumpsWithoutReadClutter() = withReader { activity ->
+        assertFalse(views(root(activity)).any { it.tag == "chapterReadToggle" })
         control(activity, "Chương sau").performClick()
         assertEquals(2, snap.currentOrder)
 
@@ -1056,7 +1092,8 @@ class ReaderControlsTest {
         val picker = ShadowAlertDialog.getLatestAlertDialog()
         assertNotNull(tagged(picker, "bookPickerSearch"))
         assertNotNull(tagged(picker, "recentChapter:1"))
-        assertTrue(views(picker.window!!.decorView).filterIsInstance<TextView>().any { it.text.toString() == "1/50" })
+        assertNotNull(tagged(picker, "jumpNewTestament"))
+        assertNotNull(tagged(picker, "jumpOldTestament"))
         tagged(picker, "recentChapter:1").performClick()
         assertEquals(1, snap.currentOrder)
         assertFalse(snap.playWhenReady)

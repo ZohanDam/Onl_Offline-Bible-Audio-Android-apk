@@ -30,6 +30,7 @@ import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.GridLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageButton
@@ -77,12 +78,13 @@ class MainActivity : Activity() {
     private var timerDialogRefresh: Runnable? = null
     private var resumed = false
     private var playerPlayButton: ImageButton? = null
+    private var playerPreviousView: ImageButton? = null
+    private var playerNextView: ImageButton? = null
     private var playerProgressView: SeekBar? = null
     private var playerBarView: View? = null
     private var compactNavigationView: View? = null
     private var compactPreviousView: ImageButton? = null
     private var compactNextView: ImageButton? = null
-    private var playerPanelToggleView: View? = null
     private var playerPanelVisible = true
     private var isSeeking = false
     private var themeMode = ReaderThemeMode.LIGHT
@@ -98,7 +100,7 @@ class MainActivity : Activity() {
     private val verseViews = HashMap<String, TextView>()
     private var verseSelectionBarView: LinearLayout? = null
     private var verseSelectionSummaryView: TextView? = null
-    private val verseHighlightButtons = HashMap<VerseHighlight, Button>()
+    private val verseHighlightSwatches = HashMap<VerseHighlight, View>()
     private var readingSegmentStartMs = 0L
     private var lastInteractionMs = 0L
     private var activeReadingBookCode: String? = null
@@ -198,7 +200,7 @@ class MainActivity : Activity() {
         return super.dispatchTouchEvent(ev)
     }
 
-    @Suppress("DEPRECATION")
+    @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
     override fun onBackPressed() {
         if (selectedVerseNumbers.isNotEmpty()) {
             clearVerseSelection()
@@ -220,7 +222,7 @@ class MainActivity : Activity() {
     private fun renderReader() {
         selectedVerseNumbers.clear()
         verseViews.clear()
-        verseHighlightButtons.clear()
+        verseHighlightSwatches.clear()
         preferences.edit().putInt(KEY_READER_ORDER, currentChapter.globalOrder).apply()
         val root = vertical().apply {
             setBackgroundColor(colorBackground)
@@ -250,18 +252,13 @@ class MainActivity : Activity() {
             0,
             1f
         ))
-        verseSelectionBarView = verseSelectionBar().apply {
-            visibility = View.GONE
-        }
+        verseSelectionBarView = verseSelectionBar()
         root.addView(verseSelectionBarView, matchWrap())
-        playerBarView = playerBar().apply {
-            visibility = if (playerPanelVisible) View.VISIBLE else View.GONE
-        }
+        playerBarView = playerBar()
         root.addView(playerBarView, matchWrap())
-        compactNavigationView = compactChapterNavigation().apply {
-            visibility = if (playerPanelVisible) View.GONE else View.VISIBLE
-        }
+        compactNavigationView = compactChapterNavigation()
         root.addView(compactNavigationView, matchWrap())
+        syncBottomBars()
         setContentView(root)
         // The system-bar controller requires the decor view created by setContentView.
         updateSystemBars()
@@ -272,23 +269,20 @@ class MainActivity : Activity() {
     private fun readerToolbar(): View {
         return horizontal().apply {
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(3), dp(4), dp(6), dp(4))
+            setPadding(dp(6), dp(4), dp(6), dp(4))
             setBackgroundColor(colorSurface)
             elevation = dp(2).toFloat()
             addView(selectorChip("Sách") { showBookPicker() }.also {
                 it.contentDescription = uiText("Chọn sách", "Choose book")
                 playerBookView = it
-            }, LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginEnd = dp(4) })
+            }, LinearLayout.LayoutParams(0, dp(44), 1f).apply { marginEnd = dp(6) })
             addView(selectorChip("1") {
                 books.firstOrNull { it.code == currentChapter.bookCode }?.let(::showChapterPicker)
             }.also {
                 it.contentDescription = uiText("Chọn chương", "Choose chapter")
                 playerChapterView = it
-            }, LinearLayout.LayoutParams(dp(50), dp(40)).apply { marginEnd = dp(2) })
-            addView(speakerStatusButton(), LinearLayout.LayoutParams(dp(44), dp(42)).apply {
-                marginEnd = dp(2)
-            })
-            addView(downloadStatusButton(), LinearLayout.LayoutParams(dp(36), dp(36)).apply {
+            }, LinearLayout.LayoutParams(dp(54), dp(44)).apply { marginEnd = dp(4) })
+            addView(downloadStatusButton(), LinearLayout.LayoutParams(dp(44), dp(44)).apply {
                 marginEnd = dp(2)
             })
             addView(plainIconButton(R.drawable.ic_settings, uiText("Cài đặt", "Settings")) {
@@ -375,35 +369,6 @@ class MainActivity : Activity() {
             }
             content.addView(verseView, matchWrap().apply { bottomMargin = dp(8) })
         }
-
-        val chapterOrder = currentChapter.globalOrder
-        var chapterRead = readerData.isRead(chapterOrder)
-        val readButton = Button(this).apply {
-            tag = "chapterReadToggle"
-            isAllCaps = false
-            textSize = 15f
-            minimumHeight = dp(48)
-            setTypeface(typeface, Typeface.BOLD)
-            fun updateLabel() {
-                text = if (chapterRead) {
-                    uiText("✓ Đã đọc chương này", "✓ Chapter read")
-                } else {
-                    uiText("Đánh dấu đã đọc chương này", "Mark chapter as read")
-                }
-                setTextColor(if (chapterRead) colorEmphasis else colorMuted)
-                background = rounded(if (chapterRead) colorSelection else colorSurface, colorBorder, 10)
-            }
-            updateLabel()
-            setOnClickListener {
-                chapterRead = !chapterRead
-                readerData.markRead(chapterOrder, chapterRead)
-                updateLabel()
-            }
-        }
-        content.addView(readButton, matchWrap().apply {
-            topMargin = dp(18)
-            bottomMargin = dp(8)
-        })
 
         return ScrollView(this).apply {
             isFillViewport = true
@@ -533,29 +498,37 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
         }
         val colorChoices = listOf(
-            VerseHighlight.NONE to uiText("Không", "Clear"),
-            VerseHighlight.YELLOW to uiText("Vàng", "Yellow"),
-            VerseHighlight.GREEN to uiText("Xanh lá", "Green"),
-            VerseHighlight.BLUE to uiText("Xanh", "Blue")
+            VerseHighlight.NONE to uiText("Bỏ màu", "Clear highlight"),
+            VerseHighlight.YELLOW to uiText("Tô màu vàng", "Yellow highlight"),
+            VerseHighlight.GREEN to uiText("Tô màu xanh lá", "Green highlight"),
+            VerseHighlight.BLUE to uiText("Tô màu xanh", "Blue highlight")
         )
-        colorChoices.forEachIndexed { index, (highlight, label) ->
-            val button = Button(this).apply {
-                text = label
+        colorChoices.forEach { (highlight, description) ->
+            val container = FrameLayout(this).apply {
                 tag = "verseHighlight:${highlight.name}"
-                isAllCaps = false
-                textSize = 13f
-                minWidth = 0
-                minimumWidth = 0
-                minHeight = 0
-                minimumHeight = dp(44)
-                setPadding(dp(4), dp(6), dp(4), dp(6))
-                setTextColor(colorText)
+                contentDescription = description
+                isClickable = true
+                isFocusable = true
                 setOnClickListener { applyHighlightToSelection(highlight) }
             }
-            verseHighlightButtons[highlight] = button
-            colorRow.addView(button, LinearLayout.LayoutParams(0, dp(44), 1f).apply {
-                if (index > 0) marginStart = dp(6)
-            })
+            if (highlight == VerseHighlight.NONE) {
+                container.addView(ImageView(this).apply {
+                    setImageResource(R.drawable.ic_highlight_clear)
+                    imageTintList = android.content.res.ColorStateList.valueOf(colorMuted)
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                }, FrameLayout.LayoutParams(dp(30), dp(30), Gravity.CENTER))
+            } else {
+                container.addView(TextView(this).apply {
+                    textSize = 16f
+                    gravity = Gravity.CENTER
+                    setTypeface(typeface, Typeface.BOLD)
+                    setTextColor(Color.rgb(31, 31, 31))
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                }, FrameLayout.LayoutParams(dp(32), dp(32), Gravity.CENTER))
+            }
+            verseHighlightSwatches[highlight] = container
+            colorRow.addView(container, LinearLayout.LayoutParams(0, dp(46), 1f))
         }
         inner.addView(colorRow, matchWrap().apply { topMargin = dp(8) })
         bar.addView(inner, matchWrap())
@@ -606,16 +579,22 @@ class MainActivity : Activity() {
     private fun selectedEntriesInOrder(): List<ParallelVerse> =
         currentChapterEntries.filter { it.primary.number in selectedVerseNumbers }
 
+    private fun syncBottomBars() {
+        val selecting = selectedVerseNumbers.isNotEmpty()
+        verseSelectionBarView?.visibility = if (selecting) View.VISIBLE else View.GONE
+        playerBarView?.visibility = if (!selecting && playerPanelVisible) View.VISIBLE else View.GONE
+        compactNavigationView?.visibility = if (!selecting && !playerPanelVisible) View.VISIBLE else View.GONE
+    }
+
     private fun updateVerseSelectionBar() {
-        val bar = verseSelectionBarView ?: return
         if (selectedVerseNumbers.isEmpty()) {
-            bar.visibility = View.GONE
+            syncBottomBars()
             return
         }
         val selected = selectedEntriesInOrder()
         if (selected.isEmpty()) {
             selectedVerseNumbers.clear()
-            bar.visibility = View.GONE
+            syncBottomBars()
             return
         }
         val range = BibleSearch.formatVerseRange(selected.map { it.primary.number })
@@ -625,18 +604,20 @@ class MainActivity : Activity() {
             .map { chapterMarks[it.primary.number]?.highlight ?: VerseHighlight.NONE }
             .distinct()
             .singleOrNull()
-        verseHighlightButtons.forEach { (highlight, button) ->
-            val active = commonHighlight == highlight
-            val fill = if (highlight == VerseHighlight.NONE) colorBackground else palette.highlightColor(highlight)
-            button.isSelected = active
-            button.setTypeface(button.typeface, if (active) Typeface.BOLD else Typeface.NORMAL)
-            button.background = GradientDrawable().apply {
-                cornerRadius = dp(10).toFloat()
-                setColor(fill)
-                setStroke(if (active) dp(2) else dp(1), if (active) colorAccent else colorBorder)
+        verseHighlightSwatches.forEach { (highlight, container) ->
+            val active = highlight != VerseHighlight.NONE && commonHighlight == highlight
+            container.isSelected = active
+            if (highlight != VerseHighlight.NONE) {
+                val dot = (container as ViewGroup).getChildAt(0) as TextView
+                dot.text = if (active) "✓" else ""
+                dot.background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(palette.swatchColor(highlight))
+                    if (active) setStroke(dp(2), colorText) else setStroke(dp(1), colorBorder)
+                }
             }
         }
-        bar.visibility = View.VISIBLE
+        syncBottomBars()
     }
 
     private fun applyHighlightToSelection(highlight: VerseHighlight) {
@@ -744,20 +725,33 @@ class MainActivity : Activity() {
             setBackgroundColor(colorSurface)
             elevation = dp(10).toFloat()
         }
-        if (selectedTextVersion == "VIE2010") {
-            container.addView(TextView(this).apply {
-                text = "Audio: VIE1925"
-                textSize = 11f
-                setTextColor(colorMuted)
-                gravity = Gravity.CENTER
-                setPadding(0, dp(5), 0, 0)
-            }, matchWrap())
-        } else if (selectedTextVersion == "NIV") {
+        container.addView(View(this).apply { setBackgroundColor(colorBorder) }, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(1)
+        ))
+        val header = FrameLayout(this)
+        header.addView(TextView(this).apply {
+            textSize = 11f
+            setTextColor(colorMuted)
+            setTypeface(typeface, Typeface.BOLD)
+            maxLines = 1
+            includeFontPadding = false
+            setPadding(dp(12), 0, 0, 0)
+            playerOfflineView = this
+        }, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.START or Gravity.CENTER_VERTICAL
+        ))
+        header.addView(plainIconButton(R.drawable.ic_collapse, uiText(
+            "Thu gọn bảng điều khiển", "Collapse audio controls"
+        )) { togglePlayerPanel() }, FrameLayout.LayoutParams(dp(96), dp(32), Gravity.CENTER))
+        container.addView(header, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(32)))
+        if (selectedTextVersion == "NIV") {
             container.addView(audioRecordingButton(), matchWrap())
         }
         val timeline = horizontal().apply {
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(10), dp(6), dp(10), 0)
+            setPadding(dp(10), dp(2), dp(10), 0)
         }
         playerPositionView = timelineLabel(Gravity.START)
         playerDurationView = timelineLabel(Gravity.END)
@@ -790,9 +784,6 @@ class MainActivity : Activity() {
         }
         timeline.addView(playerProgressView, LinearLayout.LayoutParams(0, dp(34), 1f))
         timeline.addView(playerDurationView, LinearLayout.LayoutParams(dp(46), dp(34)))
-        timeline.addView(plainIconButton(R.drawable.ic_collapse, uiText(
-            "Thu gọn bảng điều khiển", "Collapse audio controls"
-        )) { togglePlayerPanel() }, LinearLayout.LayoutParams(dp(44), dp(44)))
         container.addView(timeline)
 
         val transport = horizontal().apply {
@@ -803,9 +794,10 @@ class MainActivity : Activity() {
             showSpeedDialog()
         }
         transport.addView(playerSpeedView, LinearLayout.LayoutParams(dp(58), dp(54)))
-        transport.addView(chapterButton(previous = true) {
+        playerPreviousView = chapterButton(previous = true) {
             navigateChapter(-1)
-        }, LinearLayout.LayoutParams(0, dp(54), 1f))
+        }
+        transport.addView(playerPreviousView, LinearLayout.LayoutParams(0, dp(54), 1f))
         playerPlayButton = mediaButton(
             if (snapshot.isPlaying || snapshot.playWhenReady) {
                 android.R.drawable.ic_media_pause
@@ -817,9 +809,10 @@ class MainActivity : Activity() {
             large = true
         ) { togglePlayback() }
         transport.addView(playerPlayButton)
-        transport.addView(chapterButton(previous = false) {
+        playerNextView = chapterButton(previous = false) {
             navigateChapter(1)
-        }, LinearLayout.LayoutParams(0, dp(54), 1f))
+        }
+        transport.addView(playerNextView, LinearLayout.LayoutParams(0, dp(54), 1f))
         playerTimerButton = vertical().apply {
             gravity = Gravity.CENTER
             background = rounded(colorBackground, colorBorder, 16)
@@ -842,19 +835,22 @@ class MainActivity : Activity() {
         return container
     }
 
-    private fun compactChapterNavigation(): View = horizontal().apply {
-        gravity = Gravity.CENTER_VERTICAL
-        setPadding(dp(8), 0, dp(8), 0)
+    private fun compactChapterNavigation(): View = vertical().apply {
         setBackgroundColor(colorSurface)
-        compactPreviousView = chapterButton(previous = true) { navigateChapter(-1) }
-        compactNextView = chapterButton(previous = false) { navigateChapter(1) }
-        addView(compactPreviousView, LinearLayout.LayoutParams(dp(48), dp(48)))
-        addView(View(this@MainActivity), LinearLayout.LayoutParams(0, 1, 1f))
-        addView(plainIconButton(R.drawable.ic_expand, uiText(
-            "Mở rộng bảng điều khiển", "Expand audio controls"
-        )) { togglePlayerPanel() }, LinearLayout.LayoutParams(dp(44), dp(44)))
-        addView(View(this@MainActivity), LinearLayout.LayoutParams(0, 1, 1f))
-        addView(compactNextView, LinearLayout.LayoutParams(dp(48), dp(48)))
+        elevation = dp(6).toFloat()
+        addView(View(this@MainActivity).apply { setBackgroundColor(colorBorder) }, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(1)
+        ))
+        addView(horizontal().apply {
+            gravity = Gravity.CENTER_VERTICAL
+            compactPreviousView = chapterButton(previous = true) { navigateChapter(-1) }
+            compactNextView = chapterButton(previous = false) { navigateChapter(1) }
+            addView(compactPreviousView, LinearLayout.LayoutParams(0, dp(52), 1f))
+            addView(plainIconButton(R.drawable.ic_expand, uiText(
+                "Mở rộng bảng điều khiển", "Expand audio controls"
+            )) { togglePlayerPanel() }, LinearLayout.LayoutParams(dp(72), dp(52)))
+            addView(compactNextView, LinearLayout.LayoutParams(0, dp(52), 1f))
+        }, matchWrap())
     }
 
     private fun togglePlayback() {
@@ -892,11 +888,11 @@ class MainActivity : Activity() {
     }
 
     private fun showBookPicker() {
-        checkpointReadingSegment()
         var dialog: AlertDialog? = null
         val bookList = vertical().apply {
             setPadding(dp(8), dp(4), dp(8), dp(4))
         }
+        val scroll = ScrollView(this).apply { addView(bookList) }
 
         bookList.addView(Button(this).apply {
             tag = "bookPickerSearch"
@@ -913,33 +909,6 @@ class MainActivity : Activity() {
                 showSearchDialog()
             }
         }, matchWrap().apply { setMargins(dp(4), dp(4), dp(4), dp(8)) })
-
-        val totalRead = readerData.readCount()
-        val totalSeconds = readerData.totalReadingSeconds()
-        val todaySeconds = readerData.todayReadingSeconds()
-        if (totalRead > 0 || totalSeconds > 0L) {
-            val summaryLines = buildList {
-                if (totalSeconds > 0L) {
-                    val todayText = ReaderDataStore.formatReadingDuration(this@MainActivity, todaySeconds)
-                    val totalText = ReaderDataStore.formatReadingDuration(this@MainActivity, totalSeconds)
-                    add(uiText("Hôm nay: $todayText  •  Tổng: $totalText", "Today: $todayText  •  Total: $totalText"))
-                }
-                if (totalRead > 0) {
-                    add(uiText(
-                        "Đã đọc/nghe: $totalRead / ${ReaderDataStore.TOTAL_CHAPTERS} chương",
-                        "Progress: $totalRead / ${ReaderDataStore.TOTAL_CHAPTERS} chapters"
-                    ))
-                }
-            }
-            bookList.addView(TextView(this).apply {
-                tag = "bookPickerSummary"
-                text = summaryLines.joinToString("\n")
-                textSize = 13f
-                setTextColor(colorMuted)
-                gravity = Gravity.CENTER
-                setPadding(dp(4), dp(2), dp(4), dp(6))
-            }, matchWrap())
-        }
 
         val recents = readerData.recentChapters()
             .filter { it.globalOrder != currentChapter.globalOrder }
@@ -982,39 +951,52 @@ class MainActivity : Activity() {
             }, matchWrap())
         }
 
-        val startOrders = HashMap<String, Int>(books.size)
-        var runningOrder = 1
-        books.forEach { book ->
-            startOrders[book.code] = runningOrder
-            runningOrder += book.chapterCount
-        }
-        val bookSecondsMap = readerData.allBookReadingSeconds()
+        var oldTestamentBanner: View? = null
+        var newTestamentBanner: View? = null
 
-        fun addSection(title: String, sectionBooks: List<BibleBook>) {
-            bookList.addView(TextView(this).apply {
-                text = title
-                textSize = 19f
-                setTypeface(typeface, Typeface.BOLD)
-                setTextColor(Color.WHITE)
-                gravity = Gravity.CENTER
-                setPadding(dp(14), dp(13), dp(14), dp(13))
+        fun addSection(
+            title: String,
+            jumpLabel: String,
+            jumpTag: String,
+            onJump: () -> Unit,
+            sectionBooks: List<BibleBook>
+        ): View {
+            val banner = horizontal().apply {
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(14), dp(8), dp(10), dp(8))
                 background = rounded(colorAccent, null, 8)
-            }, matchWrap().apply {
+                addView(TextView(this@MainActivity).apply {
+                    text = title
+                    textSize = 19f
+                    setTypeface(typeface, Typeface.BOLD)
+                    setTextColor(Color.WHITE)
+                }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                addView(Button(this@MainActivity).apply {
+                    tag = jumpTag
+                    text = jumpLabel
+                    isAllCaps = false
+                    textSize = 13f
+                    minWidth = 0
+                    minimumWidth = 0
+                    minHeight = 0
+                    minimumHeight = dp(36)
+                    setTypeface(typeface, Typeface.BOLD)
+                    setTextColor(Color.WHITE)
+                    setPadding(dp(10), dp(4), dp(10), dp(4))
+                    background = GradientDrawable().apply {
+                        cornerRadius = dp(6).toFloat()
+                        setColor(Color.argb(46, 255, 255, 255))
+                    }
+                    setOnClickListener { onJump() }
+                }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)))
+            }
+            bookList.addView(banner, matchWrap().apply {
                 setMargins(dp(4), dp(10), dp(4), dp(5))
             })
 
             sectionBooks.forEach { book ->
                 val active = book.code == currentChapter.bookCode
-                val done = readerData.readCountInRange(startOrders[book.code] ?: 1, book.chapterCount)
-                val bookSecs = bookSecondsMap[book.code] ?: 0L
-                val timePart = if (bookSecs >= 60L) ReaderDataStore.formatReadingDuration(this, bookSecs) else null
-                val progressNote = when {
-                    done > 0 && timePart != null -> "$done/${book.chapterCount} • $timePart"
-                    done > 0 -> "$done/${book.chapterCount}"
-                    timePart != null -> timePart
-                    else -> null
-                }
-                bookList.addView(pickerChoice(book.name, active, trailingNote = progressNote) {
+                bookList.addView(pickerChoice(book.name, active) {
                     val chapter = chapters.firstOrNull { it.bookCode == book.code && it.chapter == 1 }
                         ?: return@pickerChoice
                     dialog?.dismiss()
@@ -1027,10 +1009,23 @@ class MainActivity : Activity() {
                     dp(1)
                 ))
             }
+            return banner
         }
 
-        addSection(uiText("Cựu Ước", "Old Testament"), books.filter { it.testament == "old" })
-        addSection(uiText("Tân Ước", "New Testament"), books.filter { it.testament != "old" })
+        oldTestamentBanner = addSection(
+            title = uiText("Cựu Ước", "Old Testament"),
+            jumpLabel = uiText("Tân Ước ↓", "New ↓"),
+            jumpTag = "jumpNewTestament",
+            onJump = { newTestamentBanner?.let { target -> scroll.post { scroll.smoothScrollTo(0, target.top) } } },
+            sectionBooks = books.filter { it.testament == "old" }
+        )
+        newTestamentBanner = addSection(
+            title = uiText("Tân Ước", "New Testament"),
+            jumpLabel = uiText("Cựu Ước ↑", "Old ↑"),
+            jumpTag = "jumpOldTestament",
+            onJump = { oldTestamentBanner?.let { target -> scroll.post { scroll.smoothScrollTo(0, target.top) } } },
+            sectionBooks = books.filter { it.testament != "old" }
+        )
 
         dialog = AlertDialog.Builder(this)
             .setCustomTitle(TextView(this).apply {
@@ -1041,8 +1036,8 @@ class MainActivity : Activity() {
                 gravity = Gravity.CENTER
                 setPadding(dp(20), dp(20), dp(20), dp(12))
             })
-            .setView(ScrollView(this).apply { addView(bookList) })
-            .setNegativeButton(uiText("Đóng", "Close"), null)
+            .setView(scroll)
+            .setPositiveButton(uiText("Đóng", "Close"), null)
             .create()
         dialog.show()
     }
@@ -1103,7 +1098,7 @@ class MainActivity : Activity() {
                     book.name
                 )
             }
-            .setNegativeButton(uiText("Đóng", "Close"), null)
+            .setPositiveButton(uiText("Đóng", "Close"), null)
             .show()
     }
 
@@ -1137,7 +1132,7 @@ class MainActivity : Activity() {
         refreshContent()
         AlertDialog.Builder(this)
             .setView(content)
-            .setNegativeButton(uiText("Đóng", "Close"), null)
+            .setPositiveButton(uiText("Đóng", "Close"), null)
             .setOnDismissListener { closed = true; request.incrementAndGet() }
             .show()
     }
@@ -1201,7 +1196,7 @@ class MainActivity : Activity() {
         ) {
             enqueueDownloads(currentBookChapters, currentChapter.bookName)
         })
-        content.addView(primaryButton(
+        content.addView(outlinedButton(
             uiText("Tải toàn bộ Kinh Thánh (${summary?.downloaded ?: "..."}/${chapters.size})", "Download entire Bible (${summary?.downloaded ?: "..."}/${chapters.size})")
         ) {
             confirmFullDownload(chapters, isCurrent)
@@ -1430,7 +1425,7 @@ class MainActivity : Activity() {
             .setSingleChoiceItems(labels, selected) { _, index ->
                 fontSize = sizes[index]
                 preferences.edit().putFloat(KEY_FONT_SIZE, fontSize).apply()
-                renderReader()
+                refreshReaderOptions()
             }
             .setPositiveButton(uiText("Đóng", "Close"), null)
             .show()
@@ -1470,7 +1465,7 @@ class MainActivity : Activity() {
         dialog = AlertDialog.Builder(this)
             .setTitle(uiText("Chọn bản dịch", "Bible version"))
             .setView(choices)
-            .setNegativeButton(uiText("Đóng", "Close"), null)
+            .setPositiveButton(uiText("Đóng", "Close"), null)
             .create()
         dialog.show()
     }
@@ -1491,7 +1486,7 @@ class MainActivity : Activity() {
                 dialog.dismiss()
                 refreshReaderOptions()
             }
-            .setNegativeButton(uiText("Đóng", "Close"), null)
+            .setPositiveButton(uiText("Đóng", "Close"), null)
             .show()
     }
 
@@ -1530,7 +1525,7 @@ class MainActivity : Activity() {
         textSize = 12f
         setTextColor(colorMuted)
         gravity = Gravity.CENTER
-        minimumHeight = dp(40)
+        minimumHeight = dp(36)
         contentDescription = uiText("Chọn bản thu audio", "Choose audio recording")
         setOnClickListener {
             AlertDialog.Builder(this@MainActivity)
@@ -1540,7 +1535,7 @@ class MainActivity : Activity() {
                     selectAudioRecording(ENGLISH_AUDIO_VERSIONS[index])
                     dialog.dismiss()
                 }
-                .setNegativeButton(uiText("Đóng", "Close"), null)
+                .setPositiveButton(uiText("Đóng", "Close"), null)
                 .show()
         }
     }
@@ -1554,6 +1549,7 @@ class MainActivity : Activity() {
     }
 
     private fun showAboutDialog() {
+        checkpointReadingSegment()
         val summary = downloads.summary(chapters)
         val textVersion = textVersions.first { it.code == selectedTextVersion }
         val content = vertical().apply {
@@ -1604,6 +1600,65 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this)
             .setTitle(uiText("Giới thiệu ứng dụng", "About this app"))
             .setView(ScrollView(this).apply { addView(content) })
+            .setNeutralButton(uiText("Thời gian đọc", "Reading time")) { _, _ ->
+                showReadingTimeDialog()
+            }
+            .setPositiveButton(uiText("Đóng", "Close"), null)
+            .show()
+    }
+
+    private fun showReadingTimeDialog() {
+        checkpointReadingSegment()
+        val totalSeconds = readerData.totalReadingSeconds()
+        val todaySeconds = readerData.todayReadingSeconds()
+        val perBook = readerData.allBookReadingSeconds()
+            .entries
+            .filter { it.value > 0L }
+            .sortedByDescending { it.value }
+        val content = vertical().apply {
+            setPadding(dp(20), dp(10), dp(20), dp(12))
+        }
+        val todayText = ReaderDataStore.formatReadingDuration(this, todaySeconds)
+        val totalText = ReaderDataStore.formatReadingDuration(this, totalSeconds)
+        content.addView(statusCard(
+            uiText("Tổng: $totalText", "Total: $totalText"),
+            uiText("Hôm nay: $todayText", "Today: $todayText")
+        ).apply { tag = "readingTimeSummary" }, matchWrap())
+        if (perBook.isEmpty()) {
+            content.addView(TextView(this).apply {
+                text = uiText("Chưa có dữ liệu thời gian theo sách.", "No per-book reading time yet.")
+                textSize = 14f
+                setTextColor(colorMuted)
+                setPadding(dp(4), dp(14), dp(4), dp(4))
+            }, matchWrap())
+        } else {
+            content.addView(sectionLabel(uiText("Theo từng sách", "By book")), matchWrap())
+            perBook.forEach { (bookCode, seconds) ->
+                val row = horizontal().apply {
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(4), dp(8), dp(4), dp(8))
+                    addView(TextView(this@MainActivity).apply {
+                        text = readerBookName(bookCode)
+                        textSize = 15f
+                        setTextColor(colorText)
+                    }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                    addView(TextView(this@MainActivity).apply {
+                        tag = "bookReadingTime:$bookCode"
+                        text = ReaderDataStore.formatReadingDuration(this@MainActivity, seconds)
+                        textSize = 14f
+                        setTypeface(typeface, Typeface.BOLD)
+                        setTextColor(colorMuted)
+                    }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+                }
+                content.addView(row, matchWrap())
+                content.addView(View(this).apply { setBackgroundColor(colorBorder) }, LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(1)
+                ))
+            }
+        }
+        AlertDialog.Builder(this)
+            .setTitle(uiText("Thời gian đọc", "Reading time"))
+            .setView(ScrollView(this).apply { addView(content) })
             .setPositiveButton(uiText("Đóng", "Close"), null)
             .show()
     }
@@ -1613,16 +1668,23 @@ class MainActivity : Activity() {
         val looping = loops.load(displayedChapter.audioVersion).enabled
         playerBookView?.text = "${readerBookName(displayedChapter.bookCode)}  ▾"
         playerChapterView?.text = "${displayedChapter.chapter}"
-        compactPreviousView?.apply {
-            isEnabled = looping || displayedChapter.globalOrder > 1
-            alpha = if (isEnabled) 1f else 0.3f
+        val canPrevious = looping || displayedChapter.globalOrder > 1
+        val canNext = looping || displayedChapter.globalOrder < chapters.size
+        listOf(playerPreviousView, compactPreviousView).forEach { button ->
+            button?.apply {
+                isEnabled = canPrevious
+                alpha = if (canPrevious) 1f else 0.3f
+            }
         }
-        compactNextView?.apply {
-            isEnabled = looping || displayedChapter.globalOrder < chapters.size
-            alpha = if (isEnabled) 1f else 0.3f
+        listOf(playerNextView, compactNextView).forEach { button ->
+            button?.apply {
+                isEnabled = canNext
+                alpha = if (canNext) 1f else 0.3f
+            }
         }
         val offline = downloads.availableFile(displayedChapter) != null
-        playerOfflineView?.text = if (offline) "Offline" else "Online"
+        val availability = if (offline) "Offline" else "Online"
+        playerOfflineView?.text = if (selectedTextVersion == "VIE2010") "VIE1925 · $availability" else availability
         val position = snapshot.displayPositionMs()
         playerPositionView?.text = formatTime(position)
         playerDurationView?.text = formatTime(snapshot.durationMs)
@@ -1645,10 +1707,8 @@ class MainActivity : Activity() {
 
     private fun togglePlayerPanel() {
         playerPanelVisible = !playerPanelVisible
-        playerBarView?.visibility = if (playerPanelVisible) View.VISIBLE else View.GONE
-        compactNavigationView?.visibility = if (playerPanelVisible) View.GONE else View.VISIBLE
-        playerPanelToggleView?.contentDescription =
-            if (playerPanelVisible) uiText("Ẩn bảng điều khiển", "Hide audio controls") else uiText("Hiện bảng điều khiển", "Show audio controls")
+        clearVerseSelection()
+        syncBottomBars()
         preferences.edit()
             .putBoolean(KEY_PLAYER_PANEL_VISIBLE, playerPanelVisible)
             .apply()
@@ -1781,6 +1841,12 @@ class MainActivity : Activity() {
     private fun refreshSettingsMenu() {
         val content = settingsPopupContent ?: return
         content.removeAllViews()
+        fun divider() = View(this).apply {
+            setBackgroundColor(colorBorder)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)).apply {
+                setMargins(dp(12), dp(4), dp(12), dp(4))
+            }
+        }
         content.apply {
             background = rounded(colorSurface, colorBorder, 8)
             addView(settingsMenuItem("Aa", uiText("Cỡ chữ", "Font")) { showFontSizeDialog() })
@@ -1788,6 +1854,21 @@ class MainActivity : Activity() {
                 refreshReaderOptions()
                 refreshSettingsMenu()
             })
+            addView(settingsMenuItem("", uiText("Giữ sáng màn hình", "Keep screen on"), R.drawable.ic_screen_on) {
+                keepReaderScreenOn = !keepReaderScreenOn
+                preferences.edit().putBoolean(KEY_KEEP_SCREEN_ON, keepReaderScreenOn).apply()
+                applyKeepScreenOn()
+                refreshSettingsMenu()
+            }.apply {
+                isSelected = keepReaderScreenOn
+                if (keepReaderScreenOn) (this as LinearLayout).addView(TextView(this@MainActivity).apply {
+                    text = uiText("Bật", "On")
+                    textSize = 12f
+                    setTextColor(colorMuted)
+                    setPadding(dp(12), 0, 0, 0)
+                })
+            })
+            addView(divider())
             addView(settingsMenuItem("", uiText("Tìm kiếm", "Search"), R.drawable.ic_search) {
                 settingsPopup?.dismiss()
                 showSearchDialog()
@@ -1807,20 +1888,7 @@ class MainActivity : Activity() {
                     setPadding(dp(12), 0, 0, 0)
                 })
             })
-            addView(settingsMenuItem("", uiText("Giữ sáng màn hình", "Keep screen on"), R.drawable.ic_screen_on) {
-                keepReaderScreenOn = !keepReaderScreenOn
-                preferences.edit().putBoolean(KEY_KEEP_SCREEN_ON, keepReaderScreenOn).apply()
-                applyKeepScreenOn()
-                refreshSettingsMenu()
-            }.apply {
-                isSelected = keepReaderScreenOn
-                if (keepReaderScreenOn) (this as LinearLayout).addView(TextView(this@MainActivity).apply {
-                    text = uiText("Bật", "On")
-                    textSize = 12f
-                    setTextColor(colorMuted)
-                    setPadding(dp(12), 0, 0, 0)
-                })
-            })
+            addView(divider())
             addView(settingsMenuItem("", uiText("Kiểm tra cập nhật", "Check for updates"),
                 R.drawable.ic_system_update) {
                 appUpdates.check()
@@ -1951,8 +2019,8 @@ class MainActivity : Activity() {
                                 refreshSettingsMenu()
                                 toast(
                                     uiText(
-                                        "Đã khôi phục ${result.marks} câu, ${result.readChapters} chương, ${result.loopPresets} vòng lặp.",
-                                        "Restored ${result.marks} verses, ${result.readChapters} chapters, ${result.loopPresets} loops."
+                                        "Đã khôi phục ${result.marks} câu, ${result.loopPresets} vòng lặp.",
+                                        "Restored ${result.marks} highlights, ${result.loopPresets} loops."
                                     )
                                 )
                             }
@@ -2053,35 +2121,6 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun speakerStatusButton(): View {
-        return vertical().apply {
-            gravity = Gravity.CENTER
-            contentDescription = if (playerPanelVisible) uiText("Ẩn bảng điều khiển", "Hide audio controls") else uiText("Hiện bảng điều khiển", "Show audio controls")
-            setOnClickListener { togglePlayerPanel() }
-            playerPanelToggleView = this
-            addView(ImageView(this@MainActivity).apply {
-                setImageResource(R.drawable.ic_speaker_simple)
-                imageTintList = android.content.res.ColorStateList.valueOf(colorText)
-                scaleType = ImageView.ScaleType.CENTER
-            }, LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(25)
-            ))
-            addView(TextView(this@MainActivity).apply {
-                textSize = 10f
-                setTextColor(colorMuted)
-                maxLines = 1
-                includeFontPadding = false
-                gravity = Gravity.CENTER
-                setTypeface(typeface, Typeface.BOLD)
-                playerOfflineView = this
-            }, LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(13)
-            ))
-        }
-    }
-
     private fun downloadStatusButton(): View {
         return ImageView(this).apply {
             setImageResource(R.drawable.ic_download_bold)
@@ -2144,7 +2183,7 @@ class MainActivity : Activity() {
     private fun selectorChip(text: String, action: () -> Unit): TextView {
         return TextView(this).apply {
             this.text = text
-            textSize = 13f
+            textSize = 14f
             setTypeface(typeface, Typeface.BOLD)
             setTextColor(colorText)
             maxLines = 1
@@ -2159,7 +2198,6 @@ class MainActivity : Activity() {
     private fun pickerChoice(
         label: String,
         selected: Boolean,
-        trailingNote: String? = null,
         action: () -> Unit
     ): View {
         return horizontal().apply {
@@ -2179,18 +2217,6 @@ class MainActivity : Activity() {
                 setTextColor(colorText)
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            if (trailingNote != null) {
-                addView(TextView(this@MainActivity).apply {
-                    text = trailingNote
-                    textSize = 13f
-                    setTextColor(colorMuted)
-                    setPadding(dp(8), 0, dp(4), 0)
-                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                }, LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ))
-            }
             addView(TextView(this@MainActivity).apply {
                 text = if (selected) "✓" else ""
                 textSize = 20f

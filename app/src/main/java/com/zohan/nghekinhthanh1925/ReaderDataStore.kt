@@ -1,7 +1,6 @@
 package com.zohan.nghekinhthanh1925
 
 import android.content.Context
-import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
@@ -38,7 +37,6 @@ data class RecentChapter(
 
 data class BackupSummary(
     val marks: Int,
-    val readChapters: Int,
     val loopPresets: Int
 )
 
@@ -172,62 +170,6 @@ class ReaderDataStore(context: Context) {
         if (marks.remove("$bookCode:$chapter:$verseNumber") != null) saveMarks(marks)
     }
 
-    fun isRead(globalOrder: Int): Boolean {
-        if (globalOrder !in 1..TOTAL_CHAPTERS) return false
-        val bits = loadReadBits()
-        val index = globalOrder - 1
-        return (bits[index / 8].toInt() and (1 shl (index % 8))) != 0
-    }
-
-    fun markRead(globalOrder: Int, read: Boolean) {
-        if (globalOrder !in 1..TOTAL_CHAPTERS) return
-        synchronized(BIT_LOCK) {
-            val bits = loadReadBits()
-            val index = globalOrder - 1
-            val mask = 1 shl (index % 8)
-            val current = (bits[index / 8].toInt() and mask) != 0
-            if (current == read) return
-            bits[index / 8] = if (read) {
-                (bits[index / 8].toInt() or mask).toByte()
-            } else {
-                (bits[index / 8].toInt() and mask.inv()).toByte()
-            }
-            saveReadBits(bits)
-        }
-    }
-
-    fun readCount(): Int {
-        val bits = loadReadBits()
-        var total = 0
-        for (order in 1..TOTAL_CHAPTERS) {
-            val index = order - 1
-            if ((bits[index / 8].toInt() and (1 shl (index % 8))) != 0) total++
-        }
-        return total
-    }
-
-    fun readCountInRange(startOrder: Int, count: Int): Int {
-        if (count <= 0) return 0
-        val bits = loadReadBits()
-        var total = 0
-        val end = (startOrder + count - 1).coerceAtMost(TOTAL_CHAPTERS)
-        for (order in startOrder.coerceAtLeast(1)..end) {
-            val index = order - 1
-            if ((bits[index / 8].toInt() and (1 shl (index % 8))) != 0) total++
-        }
-        return total
-    }
-
-    fun readOrders(): List<Int> {
-        val bits = loadReadBits()
-        return buildList {
-            for (order in 1..TOTAL_CHAPTERS) {
-                val index = order - 1
-                if ((bits[index / 8].toInt() and (1 shl (index % 8))) != 0) add(order)
-            }
-        }
-    }
-
     fun recordVisit(globalOrder: Int, bookCode: String, chapter: Int) {
         if (globalOrder !in 1..TOTAL_CHAPTERS || bookCode.isBlank() || chapter <= 0) return
         val current = recentChapters().filterNot { it.globalOrder == globalOrder }
@@ -278,7 +220,6 @@ class ReaderDataStore(context: Context) {
             )
         }
         root.put("marks", marksArray)
-        root.put("readOrders", JSONArray(readOrders()))
         val totalSeconds = totalReadingSeconds()
         if (totalSeconds > 0L) root.put("totalReadSeconds", totalSeconds)
         val bookSeconds = allBookReadingSeconds()
@@ -336,22 +277,6 @@ class ReaderDataStore(context: Context) {
         }
         saveMarks(mergedMarks)
 
-        var importedRead = 0
-        synchronized(BIT_LOCK) {
-            val bits = loadReadBits()
-            root.optJSONArray("readOrders")?.let { array ->
-                for (i in 0 until array.length()) {
-                    val order = array.optInt(i, 0)
-                    if (order in 1..TOTAL_CHAPTERS) {
-                        val index = order - 1
-                        bits[index / 8] = (bits[index / 8].toInt() or (1 shl (index % 8))).toByte()
-                        importedRead++
-                    }
-                }
-            }
-            saveReadBits(bits)
-        }
-
         synchronized(TIME_LOCK) {
             val importedTotal = root.optLong("totalReadSeconds", 0L).coerceAtLeast(0L)
             val currentTotal = preferences.getLong(KEY_TOTAL_READ_SECONDS, 0L)
@@ -398,7 +323,7 @@ class ReaderDataStore(context: Context) {
                 }
             }
         }
-        return BackupSummary(importedMarks, importedRead, importedLoops)
+        return BackupSummary(importedMarks, importedLoops)
     }
 
     private fun loadMarks(): Map<String, VerseMark> {
@@ -449,21 +374,6 @@ class ReaderDataStore(context: Context) {
         preferences.edit().putString(KEY_MARKS, encoded).apply()
     }
 
-    private fun loadReadBits(): ByteArray {
-        val encoded = preferences.getString(KEY_READ_BITS, null) ?: return ByteArray(BITSET_BYTES)
-        return try {
-            val decoded = Base64.decode(encoded, Base64.DEFAULT)
-            if (decoded.size == BITSET_BYTES) decoded else decoded.copyOf(BITSET_BYTES)
-        } catch (_: Exception) {
-            ByteArray(BITSET_BYTES)
-        }
-    }
-
-    private fun saveReadBits(bits: ByteArray) {
-        val encoded = Base64.encodeToString(bits, Base64.NO_WRAP)
-        preferences.edit().putString(KEY_READ_BITS, encoded).apply()
-    }
-
     private fun loadBookSecondsMap(): MutableMap<String, Long> {
         val raw = preferences.getString(KEY_BOOK_READ_SECONDS, "{}") ?: "{}"
         val result = LinkedHashMap<String, Long>()
@@ -488,20 +398,17 @@ class ReaderDataStore(context: Context) {
     companion object {
         const val PREFERENCES = "reader_data"
         const val TOTAL_CHAPTERS = 1189
-        private const val BITSET_BYTES = (TOTAL_CHAPTERS + 7) / 8
         private const val MAX_RECENT = 12
         private const val MAX_PREVIEW_LENGTH = 160
         private const val MAX_BACKUP_CHARS = 2 * 1024 * 1024
         private const val BACKUP_SCHEMA = 1
         private const val KEY_MARKS = "marks"
-        private const val KEY_READ_BITS = "read_bits"
         private const val KEY_RECENT = "recent"
         private const val KEY_TOTAL_READ_SECONDS = "total_read_seconds"
         private const val KEY_TODAY_DATE = "today_date"
         private const val KEY_TODAY_READ_SECONDS = "today_read_seconds"
         private const val KEY_BOOK_READ_SECONDS = "book_read_seconds"
         private val AUDIO_VERSIONS = listOf("VIE1925", "NIVUK", "NIV")
-        private val BIT_LOCK = Any()
         private val TIME_LOCK = Any()
 
         fun currentDateKey(nowMs: Long = System.currentTimeMillis()): String =

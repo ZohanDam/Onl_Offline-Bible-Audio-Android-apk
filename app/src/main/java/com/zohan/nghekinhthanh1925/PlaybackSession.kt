@@ -603,7 +603,6 @@ class PlaybackSession(
             override fun onCompletion(player: PlaybackPlayer) {
                 if (generation != playbackGeneration || activePlayer !== player || !snapshot.playWhenReady) return
                 flushBackgroundListenTime()
-                readerData.markRead(chapter.globalOrder, true)
                 val next = loops.load(chapter.audioVersion).relativeOrder(chapter.globalOrder, 1)
                     ?: chapters.firstOrNull { it.globalOrder == chapter.globalOrder + 1 }?.globalOrder
                 val nextChapter = next?.let { target -> chapters.firstOrNull { it.globalOrder == target } }

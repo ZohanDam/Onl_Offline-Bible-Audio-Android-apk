@@ -30,16 +30,16 @@ original private key. Versions 2.15 and later share the current signing identity
 - Search offline by keyword (including accent-insensitive Vietnamese) or jump
   directly to a passage (for example `Giăng 3:16`, `giang 3`, or `Ps 23`) from
   the Book picker or Settings.
-- Tap one or more verses to select them in place and use the compact bottom bar
-  to apply or clear a soft highlight color (Yellow, Green, Blue) or copy/share
-  the selected passage with smart range citations. View highlighted verses,
-  reading time, and save/restore a backup file (highlights, reading time &
-  progress, and playback loops) from Settings > Highlights.
-- Recent chapters, total & today reading/listening time, and per-book progress
-  appear gently in the Book picker. Time tracking uses zero background timers
-  (screen-open timestamps capped at 5 minutes when silent and untouched, plus
-  screen-off audio listening time). Chapters are marked finished automatically
-  when audio completes, or manually at the bottom of a chapter.
+- Tap one or more verses to select them in place; the compact bottom bar
+  temporarily replaces the audio bar with wordless highlight dots (Yellow,
+  Green, Blue, Clear) and Copy / Share with smart range citations. View
+  highlighted verses and save/restore a backup file (highlights, reading time,
+  and playback loops) from Settings > Highlights.
+- Recent chapters and inline Old / New Testament jumps appear cleanly in the
+  Book picker. Zero-timer reading & listening time stats (Today, Total, and
+  per-book breakdown; screen-open timestamps capped at 5 minutes when silent
+  and untouched, plus screen-off audio listening time) are tucked quietly
+  under Settings > About > Reading time.
 - Audio is streamed or downloaded inside the app, never bundled with the APK.
   Download a chapter, a book, or the whole Bible; downloads use up to 12 workers
   and include a Wi-Fi-only toggle.
@@ -53,8 +53,10 @@ original private key. Versions 2.15 and later share the current signing identity
   in Downloads. Changing it preserves play/pause state and starts the chapter
   from the beginning. Files, positions, download queues, and loops stay separate.
   Existing NIV files are retained. English text remains NIV, not NIVUK text.
-- Use the speaker icon to hide/show playback controls. Chapter navigation remains
-  available. Changing chapters while paused does not start playback.
+- Use the centered arrow handle on the audio bar to collapse/expand playback
+  controls (Offline/Online status sits quietly inside the audio bar). Chapter
+  navigation remains available with wide touch targets. Changing chapters while
+  paused does not start playback.
 - Settings includes font size (up to 30 pt), VN/EN interface language, Day /
   Warm Paper (Sepia) / Night themes, search, highlights, named playback loops,
   and an optional Keep screen on toggle (off by default). Save books or chapters
@@ -146,7 +148,7 @@ Documentation-only cleanup does not require a new app version.
   checkpoints, screen-off listening time, and sleep timers; `MainActivity`
   subscribes without idle polling) with `AudioPlayerService.kt` as the thin
   Android foreground/media adapter; loops: `PlaybackLoopStore.kt` and the two
-  `PlaybackLoop*Dialog.kt` files; search/highlights/reading time/progress:
+  `PlaybackLoop*Dialog.kt` files; search/highlights/reading time:
   `BibleSearch.kt`, `ReaderDataStore.kt`, `BibleSearchDialog.kt`, `BookmarksDialog.kt`.
 - Preserve paused state, sleep/focus handling, signing identity, and existing
   downloaded filenames. NIV and Vietnamese audio storage must remain separate.

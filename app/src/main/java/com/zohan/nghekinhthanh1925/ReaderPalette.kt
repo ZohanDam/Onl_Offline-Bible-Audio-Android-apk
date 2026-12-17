@@ -30,12 +30,22 @@ data class ReaderPalette(
     val emphasis: Int,
     val highlightYellow: Int,
     val highlightGreen: Int,
-    val highlightBlue: Int
+    val highlightBlue: Int,
+    val swatchYellow: Int,
+    val swatchGreen: Int,
+    val swatchBlue: Int
 ) {
     fun highlightColor(highlight: VerseHighlight): Int = when (highlight) {
         VerseHighlight.YELLOW -> highlightYellow
         VerseHighlight.GREEN -> highlightGreen
         VerseHighlight.BLUE -> highlightBlue
+        VerseHighlight.NONE -> Color.TRANSPARENT
+    }
+
+    fun swatchColor(highlight: VerseHighlight): Int = when (highlight) {
+        VerseHighlight.YELLOW -> swatchYellow
+        VerseHighlight.GREEN -> swatchGreen
+        VerseHighlight.BLUE -> swatchBlue
         VerseHighlight.NONE -> Color.TRANSPARENT
     }
 
@@ -53,7 +63,10 @@ data class ReaderPalette(
                 emphasis = Color.rgb(255, 156, 159),
                 highlightYellow = Color.rgb(74, 66, 26),
                 highlightGreen = Color.rgb(30, 61, 38),
-                highlightBlue = Color.rgb(28, 52, 77)
+                highlightBlue = Color.rgb(28, 52, 77),
+                swatchYellow = Color.rgb(240, 198, 68),
+                swatchGreen = Color.rgb(102, 187, 118),
+                swatchBlue = Color.rgb(94, 166, 236)
             )
             ReaderThemeMode.SEPIA -> ReaderPalette(
                 mode = mode,
@@ -67,7 +80,10 @@ data class ReaderPalette(
                 emphasis = Color.rgb(168, 50, 45),
                 highlightYellow = Color.rgb(239, 224, 168),
                 highlightGreen = Color.rgb(220, 232, 206),
-                highlightBlue = Color.rgb(216, 228, 235)
+                highlightBlue = Color.rgb(216, 228, 235),
+                swatchYellow = Color.rgb(234, 190, 56),
+                swatchGreen = Color.rgb(106, 178, 114),
+                swatchBlue = Color.rgb(96, 158, 218)
             )
             ReaderThemeMode.LIGHT -> ReaderPalette(
                 mode = mode,
@@ -81,7 +97,10 @@ data class ReaderPalette(
                 emphasis = Color.rgb(190, 40, 45),
                 highlightYellow = Color.rgb(255, 243, 184),
                 highlightGreen = Color.rgb(222, 244, 220),
-                highlightBlue = Color.rgb(220, 238, 255)
+                highlightBlue = Color.rgb(220, 238, 255),
+                swatchYellow = Color.rgb(242, 198, 58),
+                swatchGreen = Color.rgb(104, 188, 118),
+                swatchBlue = Color.rgb(94, 164, 234)
             )
         }
     }

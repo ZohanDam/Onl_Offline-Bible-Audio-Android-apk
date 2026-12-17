@@ -91,17 +91,9 @@ class ReaderFeaturesTest {
         assertEquals("Three", aligned[1].secondaryText)
     }
 
-    @Test fun readerDataStorePersistsMarksProgressRecentsAndBackupRoundTrip() {
+    @Test fun readerDataStorePersistsMarksRecentsAndBackupRoundTrip() {
         assertTrue(store.toggleBookmark("JHN", 3, "16", 1000, "For God so loved the world"))
         store.setHighlight("JHN", 3, "16", 1000, "For God so loved the world", VerseHighlight.BLUE)
-        store.markRead(1, true)
-        store.markRead(50, true)
-        store.markRead(1189, true)
-        assertTrue(store.isRead(1))
-        assertTrue(store.isRead(1189))
-        assertFalse(store.isRead(2))
-        assertEquals(3, store.readCount())
-        assertEquals(2, store.readCountInRange(1, 50))
 
         for (i in 1..15) store.recordVisit(i, "GEN", i)
         val recents = store.recentChapters()
@@ -118,13 +110,11 @@ class ReaderFeaturesTest {
         val restoredLoops = PlaybackLoopStore(context)
         val summary = restoredStore.importBackup(backupJson, restoredLoops)
         assertEquals(1, summary.marks)
-        assertEquals(3, summary.readChapters)
         assertEquals(1, summary.loopPresets)
 
         val mark = restoredStore.markFor("JHN", 3, "16")!!
         assertTrue(mark.bookmarked)
         assertEquals(VerseHighlight.BLUE, mark.highlight)
-        assertTrue(restoredStore.isRead(1189))
         assertEquals(listOf(1, 2, 3), restoredLoops.presets("VIE1925").single().orders)
 
         var rejected = false
@@ -215,9 +205,9 @@ class ReaderFeaturesTest {
         assertEquals(240L, restored.bookReadingSeconds("GEN"))
         assertEquals(120L, restored.bookReadingSeconds("PSA"))
 
-        // Legacy backup without reading-time keys still imports cleanly without wiping local time.
-        restored.importBackup("{\"schema\":1,\"marks\":[],\"readOrders\":[1]}", loops)
+        // Legacy backup with readOrders and without reading-time keys still imports cleanly without wiping local time.
+        val legacySummary = restored.importBackup("{\"schema\":1,\"marks\":[],\"readOrders\":[1]}", loops)
+        assertEquals(0, legacySummary.marks)
         assertEquals(360L, restored.totalReadingSeconds())
-        assertTrue(restored.isRead(1))
     }
 }

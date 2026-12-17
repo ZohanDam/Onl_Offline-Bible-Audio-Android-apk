@@ -194,7 +194,7 @@ class BibleSearchDialog(
         dialog = AlertDialog.Builder(activity)
             .setTitle(ui("Tìm kiếm Kinh Thánh", "Search Bible"))
             .setView(root)
-            .setNegativeButton(ui("Đóng", "Close"), null)
+            .setPositiveButton(ui("Đóng", "Close"), null)
             .setOnDismissListener {
                 closed = true
                 searchToken.incrementAndGet()
